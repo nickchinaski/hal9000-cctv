@@ -4,6 +4,10 @@
 
 Una telecamera IP (es. TP-Link Tapo C210) inquadra la porta di casa. Un Raspberry Pi 4 riconosce i volti dei familiari e, se entra qualcuno che **non conosce**, manda nel gruppo WhatsApp foto e video. Tutto gira in locale: nessun cloud, nessun abbonamento.
 
+![Schema di funzionamento](docs/schema.svg)
+
+> **Vuoi costruirlo?** Segui il [tutorial passo per passo](docs/TUTORIAL.md): cosa comprare, come preparare camera e Raspberry, come collegare WhatsApp e insegnargli i volti.
+
 ## Cosa fa
 
 - **Riconoscimento volti** con OpenCV (YuNet + SFace): verde = noto, rosso = sconosciuto. L'allarme scatta solo se il volto resta sconosciuto per 4 secondi, mai su un singolo fotogramma.
