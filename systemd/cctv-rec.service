@@ -1,0 +1,15 @@
+[Unit]
+Description=CCTV registrazione continua su SSD (ffmpeg, spezzoni da 10 s)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=cctv
+WorkingDirectory=/home/cctv/cctv-ai
+ExecStart=/home/cctv/cctv-ai/rec.sh
+Restart=always
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+[Unit]
+Description=CCTV-AI riconoscimento volti e persone (camera IP via RTSP)
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=simple
+User=cctv
+Group=cctv
+WorkingDirectory=/home/cctv/cctv-ai
+EnvironmentFile=/home/cctv/cctv-ai/cctv.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /home/cctv/cctv-ai/cctv.py watch --no-window --motion --learn
+Restart=always
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

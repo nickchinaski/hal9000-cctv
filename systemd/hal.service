@@ -1,0 +1,16 @@
+[Unit]
+Description=HAL 9000 - bot WhatsApp della CCTV (comandi, diario, benessere, pulizia)
+After=network-online.target docker.service cctv.service
+Wants=network-online.target
+
+[Service]
+User=cctv
+WorkingDirectory=/home/cctv/cctv-ai
+EnvironmentFile=/home/cctv/cctv-ai/cctv.env
+ExecStart=/usr/bin/python3 -u /home/cctv/cctv-ai/hal.py
+Restart=always
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

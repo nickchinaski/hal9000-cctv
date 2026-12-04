@@ -1,0 +1,20 @@
+# Lista BIANCA: si pubblica SOLO cio' che e' elencato qui sotto con "!".
+# Tutto il resto (volti, foto, registrazioni, credenziali, configurazione, backup) resta fuori.
+*
+!.gitignore
+!README.md
+!.gitattributes
+!LICENSE
+!cctv.py
+!hal.py
+!watchdog.py
+!rec.sh
+!install.sh
+!openwa-setup.sh
+!setup-mail.sh
+!download-models.sh
+!backup-cctv.ps1
+!cctv.env.example
+!systemd/
+!systemd/*.service
+!systemd/*.timer
