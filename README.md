@@ -109,8 +109,37 @@ Su un Pi 4 tutto insieme usa circa il 50–70% di **un** core: il riconoscimento
 - Il riconoscimento facciale tratta dati biometrici: usatelo solo per la vostra famiglia, con il consenso delle persone registrate.
 - OpenWA è un client **non ufficiale** di WhatsApp. Usate un numero dedicato, a vostro rischio.
 
-## Crediti
+## Progetti usati e dove scaricarli
 
-Modelli da [OpenCV Zoo](https://github.com/opencv/opencv_zoo): YuNet (MIT), SFace (Apache-2.0), NanoDet-Plus (Apache-2.0). Sono scaricati da `download-models.sh` e non inclusi nel repository. Gateway WhatsApp: [OpenWA](https://github.com/rmyndharis/OpenWA).
+HAL 9000 si appoggia a questi progetti open source. **Non serve scaricarli a mano**: `install.sh` e `download-models.sh` li installano da soli. I link servono a capire da dove arrivano, a leggerne le licenze e ad aggiornarli.
 
-Licenza del codice: MIT (vedi [LICENSE](LICENSE)).
+**Intelligenza artificiale** (modelli ONNX, scaricati da `download-models.sh` nella cartella `models/`, non inclusi nel repository)
+
+| Modello | A cosa serve | Download | Progetto originale | Licenza |
+|---|---|---|---|---|
+| YuNet | trova i volti nell'immagine | [OpenCV Zoo › face_detection_yunet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) | [libfacedetection](https://github.com/ShiqiYu/libfacedetection) | MIT |
+| SFace | riconosce *di chi* è il volto | [OpenCV Zoo › face_recognition_sface](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) | [SFace](https://github.com/zhongyy/SFace) | Apache-2.0 |
+| NanoDet-Plus | trova le persone, anche di spalle | [OpenCV Zoo › object_detection_nanodet](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_nanodet) | [NanoDet](https://github.com/RangiLyu/nanodet) | Apache-2.0 |
+
+**Programmi e librerie**
+
+| Progetto | A cosa serve | Come si installa |
+|---|---|---|
+| [OpenCV](https://github.com/opencv/opencv) (≥ 4.8) | legge il video ed esegue i modelli | `apt install python3-opencv` (da `install.sh`) |
+| [NumPy](https://github.com/numpy/numpy) | calcoli sulle immagini | `apt install python3-numpy` |
+| [FFmpeg](https://ffmpeg.org) ([codice](https://github.com/FFmpeg/FFmpeg)) | registrazione continua e video degli avvisi | `apt install ffmpeg` |
+| [OpenWA](https://github.com/rmyndharis/OpenWA) | collega un numero WhatsApp al Raspberry (API locale). Si basa su [whatsapp-web.js](https://github.com/pedroslopez/whatsapp-web.js) / [Baileys](https://github.com/WhiskeySockets/Baileys) | immagine Docker `ghcr.io/rmyndharis/openwa`, versione 0.35.0 fissata in `install.sh` |
+| [Docker](https://docs.docker.com/engine/) | fa girare OpenWA in un contenitore isolato | `apt install docker.io` |
+| [smartmontools](https://github.com/smartmontools/smartmontools) | legge lo stato di salute dell'SSD | `apt install smartmontools` |
+| [unattended-upgrades](https://wiki.debian.org/UnattendedUpgrades) | aggiornamenti di sicurezza automatici | `apt install unattended-upgrades` |
+
+**Per preparare il Raspberry**
+
+| Progetto | A cosa serve |
+|---|---|
+| [Raspberry Pi OS Lite 64-bit](https://www.raspberrypi.com/software/operating-systems/) | sistema operativo del Pi |
+| [Raspberry Pi Imager](https://www.raspberrypi.com/software/) ([codice](https://github.com/raspberrypi/rpi-imager)) | scrive il sistema sull'SSD dal PC |
+
+Grazie a tutti gli autori di questi progetti.
+
+Licenza del codice di HAL 9000: MIT (vedi [LICENSE](LICENSE)). I modelli e i programmi elencati sopra hanno le loro licenze.

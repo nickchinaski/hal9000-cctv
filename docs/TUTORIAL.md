@@ -52,6 +52,7 @@ git clone https://github.com/nickchinaski/hal9000-cctv.git ~/cctv-ai
 cd ~/cctv-ai && ./install.sh
 ```
 Lo script installa tutto da solo (OpenCV, ffmpeg, Docker, modelli di intelligenza artificiale, servizi). Ci vogliono 10–20 minuti.
+L'elenco dei progetti usati, con i link per scaricarli, è nel README, sezione [Progetti usati e dove scaricarli](../README.md#progetti-usati-e-dove-scaricarli).
 
 Poi apri la configurazione:
 ```bash
