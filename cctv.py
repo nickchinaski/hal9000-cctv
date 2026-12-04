@@ -348,9 +348,26 @@ def _msg_ids(obj):
     return ids
 
 
-def whatsapp_send(text, jpeg_bytes=None, video_path=None, chats=None):
+OUTBOX_DIR = os.path.join(STATE_DIR, "outbox")
+
+
+def outbox_put(chat, text, jpeg_bytes=None, video_path=None):
+    """Messaggio non consegnato (internet/WhatsApp giu'): lo salva, hal.py lo rispedisce appena possibile."""
+    os.makedirs(OUTBOX_DIR, exist_ok=True)
+    oid = f"{time.time():.3f}-{uuid.uuid4().hex[:6]}"
+    item = {"t": time.time(), "chat": chat, "text": text, "jpg": None, "video": video_path}
+    if jpeg_bytes is not None:
+        item["jpg"] = os.path.join(OUTBOX_DIR, oid + ".jpg")
+        with open(item["jpg"], "wb") as f:
+            f.write(jpeg_bytes)
+    write_json(os.path.join(OUTBOX_DIR, oid + ".json"), item)
+    print(f"[whatsapp] messaggio messo in coda: verra' rispedito appena WhatsApp risponde", flush=True)
+
+
+def whatsapp_send(text, jpeg_bytes=None, video_path=None, chats=None, outbox=False):
     """Invia testo, foto+didascalia o video+didascalia via OpenWA ai chatId di CCTV_WA_CHAT
     (o a 'chats'). Env: CCTV_WA_URL, CCTV_WA_KEY, CCTV_WA_SESSION, CCTV_WA_CHAT.
+    outbox=True: se l'invio fallisce il messaggio va in coda (allarmi: non devono perdersi).
     Ritorna la lista degli id dei messaggi inviati (vuota = niente inviato)."""
     import base64
     url, key, sess, all_chats = _wa_cfg()
@@ -385,6 +402,8 @@ def whatsapp_send(text, jpeg_bytes=None, video_path=None, chats=None):
             ids += got or ["ok"]
         except Exception as ex:
             print(f"[whatsapp] invio {ep} a {chat} fallito: {ex}", flush=True)
+            if outbox:
+                outbox_put(chat, text, jpeg_bytes, video_path)
     return ids
 
 
@@ -414,9 +433,10 @@ def whatsapp_poll(question, options, chats=None):
 
 
 def notify(text, jpeg_bytes=None):
-    """Manda l'avviso su tutti i canali configurati (Telegram e/o WhatsApp), in background."""
-    for fn in (telegram_send, whatsapp_send):
-        threading.Thread(target=fn, args=(text, jpeg_bytes), daemon=True).start()
+    """Manda l'avviso su tutti i canali configurati (Telegram e/o WhatsApp), in background.
+    Su WhatsApp, se l'invio fallisce, il messaggio resta in coda e viene rispedito."""
+    threading.Thread(target=telegram_send, args=(text, jpeg_bytes), daemon=True).start()
+    threading.Thread(target=whatsapp_send, args=(text, jpeg_bytes), kwargs={"outbox": True}, daemon=True).start()
 
 
 def make_detector(score=0.9):
@@ -730,6 +750,69 @@ def detect_motion(frame, state, min_area):
     return area > min_area, area
 
 
+class TamperDetector:
+    """Camera coperta, girata, sfocata o abbagliata. Ogni 2 s confronta i BORDI dell'immagine (160x90)
+    con un'inquadratura di riferimento che si aggiorna piano (luci, giorno/notte non contano).
+    Misure (calibrate su immagini vere): normale = somiglianza 0.9+, girata 10% = ~0, coperta = contrasto ~0,
+    sfocata = bordi < 30% del normale. Avvisa se dura CCTV_TAMPER_SECS (60 s) senza persone davanti."""
+    REF = os.path.join(STATE_DIR, "tamper_ref.npy")
+
+    def __init__(self):
+        self.secs = cfg("TAMPER_SECS", 60.0)
+        self.ref = np.load(self.REF) if os.path.exists(self.REF) else None
+        self.mask = np.ones((90, 160), np.float32)
+        self.mask[:6, :] = 0       # data/ora sovraimpressa dalla camera
+        self.mask[78:, :20] = 0    # logo
+        self.last = self.last_save = 0.0
+        self.bad_since, self.alerted, self.reason, self.sim = None, False, "", 1.0
+
+    def _feat(self, frame):
+        g = cv2.cvtColor(cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
+        mag = cv2.magnitude(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)) * self.mask
+        return g, mag
+
+    def check(self, frame, now, person_recent):
+        """Ritorna None, ('allarme', motivo), ('ok', '') o ('nuovo', '')."""
+        if now - self.last < 2.0:
+            return None
+        self.last = now
+        g, mag = self._feat(frame)
+        if self.ref is None:
+            self.ref = mag
+            return None
+        a, b = mag - mag.mean(), self.ref - self.ref.mean()
+        self.sim = float((a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-6))
+        contrast = float(g[self.mask > 0].std())
+        energy = float(mag.mean() / (self.ref.mean() + 1e-6))
+        reason = ("coperta o abbagliata" if contrast < 12 else
+                  "coperta o sfocata" if energy < 0.3 else
+                  "spostata o girata" if self.sim < 0.5 else "")
+        if not reason:
+            if self.sim > 0.8:
+                cv2.accumulateWeighted(mag, self.ref, 0.01)
+                if now - self.last_save > 600:
+                    self.last_save = now
+                    np.save(self.REF, self.ref)
+            self.bad_since = None
+            if self.alerted:
+                self.alerted = False
+                return ("ok", "")
+            return None
+        if person_recent and not self.alerted:
+            self.bad_since = None  # qualcuno davanti all'obiettivo: normale
+            return None
+        if self.bad_since is None:
+            self.bad_since, self.reason = now, reason
+        if not self.alerted and now - self.bad_since >= self.secs:
+            self.alerted = True
+            return ("allarme", self.reason)
+        if self.alerted and now - self.bad_since >= 900 and reason == "spostata o girata":
+            self.ref, self.alerted, self.bad_since = mag, False, None  # nuova inquadratura stabile
+            np.save(self.REF, self.ref)
+            return ("nuovo", "")
+        return None
+
+
 def box_moving(mstate, box, min_frac=0.03):
     """True se dentro il riquadro (x,y,w,h) c'e' movimento: scarta 'persone' finte e ferme
     (cappotto appeso, poster) che il rilevatore potrebbe vedere."""
@@ -786,7 +869,7 @@ class EventManager:
             if send:
                 ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
                 threading.Thread(target=telegram_send, args=(text, jpg.tobytes()), daemon=True).start()
-                self._add_ids(eid, whatsapp_send(text, jpg.tobytes()))
+                self._add_ids(eid, whatsapp_send(text, jpg.tobytes(), outbox=True))
                 if poll:  # "Chi e'?" con i nomi da toccare (le risposte le gestisce hal.py)
                     self._add_ids(eid, [], poll=whatsapp_poll(poll[0], poll[1]))
             if clip:
@@ -794,7 +877,7 @@ class EventManager:
                 if out:
                     self._add_ids(eid, [], mp4=out)
                     if send:
-                        self._add_ids(eid, whatsapp_send(video_caption or "🎥 Video dell'evento", video_path=out))
+                        self._add_ids(eid, whatsapp_send(video_caption or "🎥 Video dell'evento", video_path=out, outbox=True))
                 else:
                     print("[clip] video non disponibile (registrazione ferma?)", flush=True)
         except Exception as ex:
@@ -861,6 +944,7 @@ def cmd_watch(args):
         except Exception as ex:
             print(f"[watch] rilevatore persone NON disponibile: {ex}", flush=True)
     events = EventManager()
+    tamper = TamperDetector()
     prev_status = read_json(STATUS_FILE)
     src = resolve_source(args)
     stream = is_stream(src)
@@ -923,7 +1007,8 @@ def cmd_watch(args):
         write_json(STATUS_FILE, {
             "t": now, "started": t_start, "connected": bool(connected), "fps": round(fps, 1),
             "person_detector": pdet is not None, "db": {n: len(v) for n, v in db.items()},
-            "last_motion": last_motion, "last_person": person_last, "last_seen": seen_last})
+            "last_motion": last_motion, "last_person": person_last, "last_seen": seen_last,
+            "tamper_sim": round(tamper.sim, 2)})
 
     mode_txt = "A MOVIMENTO" if motion_on else "continua"
     if use_window:
@@ -1055,6 +1140,24 @@ def cmd_watch(args):
                                  video_caption=f"🎥 Video dell'avviso delle {time.strftime('%H:%M:%S')}")
                 else:
                     events.event("persona", "", nf_frame, nf_since, send=False, clip=False)
+
+            # --- camera coperta / girata / sfocata / abbagliata ---
+            tev = tamper.check(frame, now, (now - person_last) < 15)
+            if tev:
+                kind, why = tev
+                diary_log("camera_" + kind, motivo=why, sim=round(tamper.sim, 2))
+                if kind == "allarme":
+                    print(f"!! ALLARME: camera {why} (somiglianza {tamper.sim:.2f})", flush=True)
+                    events.event("manomissione", f"📷⚠️ La camera sembra *{why}* da più di {tamper.secs:.0f} secondi "
+                                 f"({time.strftime('%d/%m %H:%M')}). Controllate! Qui sotto cosa vede ora; "
+                                 f"tra poco il video del momento in cui è successo.",
+                                 frame.copy(), tamper.bad_since - 20, send=not paused, clip=True,
+                                 video_caption="🎥 Video di quando la camera è stata coperta/spostata")
+                elif kind == "ok" and not paused:
+                    notify("📷✅ L'inquadratura della camera è tornata normale.")
+                elif kind == "nuovo" and not paused:
+                    notify("ℹ️ L'inquadratura della camera è diversa da 15 minuti: la prendo come nuova normalità. "
+                           "Se qualcuno l'ha spostata, rimettetela com'era.")
 
             # presenza ogni 10 min (serve al controllo "nessun movimento per molte ore")
             if now - person_last < 1.0 and now - last_presence_log >= 600:

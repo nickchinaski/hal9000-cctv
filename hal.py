@@ -23,7 +23,7 @@ from cctv import cfg, read_json, write_json, whatsapp_send  # noqa: E402
 
 STATE = os.path.join(cctv.STATE_DIR, "hal_state.json")
 TMP = os.path.join(cctv.STATE_DIR, "tmp")
-POLL_SECS = 3
+POLL_SECS = 30  # i messaggi arrivano subito via webhook; la lettura periodica e' solo una riserva
 STOPWORDS = {"vero", "lui", "lei", "lo", "la", "il", "un", "una", "uno", "ok", "bello", "bella", "mio", "mia",
              "tuo", "tua", "suo", "sua", "qui", "li", "là", "lì", "ora", "tardi", "presto", "giusto", "sbagliato",
              "strano", "chi", "cosa", "questo", "questa", "quello", "quella", "sicuro", "normale", "tutto",
@@ -173,15 +173,31 @@ class Hal:
                 log("[poll] OpenWA non risponde:", ex)
                 return
             for m in sorted(msgs, key=lambda m: float(m.get("timestamp") or 0)):
-                mid = m.get("id") or m.get("waMessageId")
-                if (m.get("direction") != "incoming" or not mid or mid in self.st["done"]
-                        or float(m.get("timestamp", 0) or 0) < self.st["since"] - 2):
-                    continue
-                self.st["done"] = (self.st["done"] + [mid])[-300:]
-                self.save()
-                body = (m.get("body") or "").strip()
-                if body and len(body) <= 60:
-                    threading.Thread(target=self.handle, args=(chat, body, m), daemon=True).start()
+                self.accept(chat, m)
+
+    def accept(self, chat, m):
+        """Messaggio dal gruppo (da webhook o da lettura periodica): esegue i comandi /, una volta sola.
+        Accetta anche i messaggi scritti dal telefono del bot (in uscita) se iniziano con '/':
+        il bot stesso non manda mai messaggi che iniziano con la barra."""
+        if chat not in self.chats:
+            return  # solo il gruppo configurato puo' comandare
+        ids = {str(v) for k in ("waMessageId", "messageId", "id") for v in [find_key(m, k)] if v}
+        keys = ids | id_tokens(ids)
+        if not ids:
+            return
+        ts = float(find_key(m, "timestamp") or time.time())
+        ts = ts / 1000 if ts > 1e12 else ts
+        with self.lock:
+            done = set(self.st["done"])
+            if keys & done or ts < self.st["since"] - 2:
+                return
+            self.st["done"] = (self.st["done"] + sorted(keys))[-800:]
+        self.save()
+        body = str(find_key(m, "body") or "").strip()
+        out = find_key(m, "direction") == "outgoing" or find_key(m, "fromMe") is True
+        if not body or len(body) > 60 or (out and not body.startswith("/")):
+            return
+        threading.Thread(target=self.handle, args=(chat, body, m), daemon=True).start()
 
     def handle(self, chat, body, m):
         low = re.sub(r"\s+", " ", body.lower()).strip(" .!?")
@@ -268,6 +284,19 @@ class Hal:
         if lp > 0 and (not seen or lp - max(seen.values()) > 60):
             last = f"una persona (senza volto) il {dhm(lp)}"
         up = float(open("/proc/uptime").read().split()[0])
+        h = read_json(os.path.join(cctv.STATE_DIR, "health.json"))
+        salute = "non ancora controllata"
+        if h and now - float(h.get("t", 0) or 0) < 1800:
+            parts = []
+            if "temp" in h:
+                parts.append(f"{h['temp']:.0f} °C")
+            thr = int(h.get("throttled", 0) or 0)
+            parts.append("⚠️ alimentazione insufficiente" if thr & 0x1 else
+                         "alimentazione ok (cali in passato)" if thr & 0x10000 else "alimentazione ok")
+            if "smart" in h:
+                parts.append(f"SSD {'ok' if h['smart'] == 'PASSED' else '⚠️ ' + h['smart']}"
+                             + (f" (vita {h['ssd_life']}%)" if "ssd_life" in h else ""))
+            salute = ("⚠️ " if h.get("problems") else "✅ ") + ", ".join(parts)
         self.reply(chat, "\n".join([
             f"🤖 *HAL 9000 — stato* ({dhm(now)})",
             f"📷 Camera: {cam}",
@@ -275,6 +304,7 @@ class Hal:
             f"🎥 Registrazione: {'✅ attiva' if rec_ok else '❌ ferma'} — {ndays} giorni salvati, {free:.0f} GB liberi",
             f"Avvisi: {avvisi} · Modalità: {modo}",
             f"👀 Ultima persona vista: {last}",
+            f"🩺 Raspberry: {salute}",
             f"⏱️ Raspberry acceso da {int(up // 86400)} g {int(up % 86400 // 3600)} h"]))
 
     def _set_mode(self, **kw):
@@ -397,6 +427,12 @@ class Hal:
 
     def on_webhook(self, payload):
         ev = payload.get("event") if isinstance(payload, dict) else None
+        if ev in ("message.received", "message.sent"):
+            os.makedirs(TMP, exist_ok=True)
+            write_json(os.path.join(TMP, "webhook-esempio.json"), payload)  # per diagnosi
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+            self.accept(str(find_key(data, "chatId") or ""), data)
+            return
         if ev and ev != "poll.vote":
             return
         pid, sel = find_key(payload, "pollMessageId"), find_key(payload, "selectedOptions") or []
@@ -448,9 +484,14 @@ class Hal:
         with urllib.request.urlopen(urllib.request.Request(base, headers=hdr), timeout=20) as r:
             d = json.loads(r.read() or b"[]")
         hooks = d if isinstance(d, list) else (d.get("webhooks") or d.get("data") or [])
-        if any(h.get("url") == url for h in hooks if isinstance(h, dict)):
-            return "già registrato"
-        body = json.dumps({"url": url, "events": ["poll.vote"]}).encode()
+        events = ["message.received", "message.sent", "poll.vote"]
+        for h in hooks:
+            if isinstance(h, dict) and h.get("url") == url:
+                if set(h.get("events") or []) >= set(events):
+                    return "già registrato"
+                req = urllib.request.Request(f"{base}/{h['id']}", headers=hdr, method="DELETE")
+                urllib.request.urlopen(req, timeout=20).read()  # eventi vecchi: lo ricreo
+        body = json.dumps({"url": url, "events": events}).encode()
         with urllib.request.urlopen(urllib.request.Request(base, data=body, headers=hdr), timeout=20) as r:
             r.read()
         return "registrato"
@@ -488,10 +529,40 @@ class Hal:
             self.save()
             self.send_all(summary(today, "di oggi"))
         self.wellness(now)
+        if now - getattr(self, "outbox_t", 0) > 60:
+            self.outbox_t = now
+            self.flush_outbox(now)
         if now - self.st.get("cleanup_t", 0) > 3600:
             self.st["cleanup_t"] = now
             self.save()
             cleanup()
+
+    def flush_outbox(self, now):
+        """Rispedisce gli avvisi che cctv.py non e' riuscito a consegnare (dal piu' vecchio).
+        Al primo invio che fallisce si ferma e riprova al giro dopo; oltre 24 ore li scarta."""
+        d = cctv.OUTBOX_DIR
+        if not os.path.isdir(d):
+            return
+        for f in sorted(x for x in os.listdir(d) if x.endswith(".json")):
+            p = os.path.join(d, f)
+            item = read_json(p)
+            jpg = item.get("jpg")
+            t = float(item.get("t", 0) or 0)
+            if not item or now - t > 86400:
+                log(f"[coda] scartato avviso troppo vecchio: {f}")
+            else:
+                video = item.get("video")
+                if video and not os.path.exists(video):
+                    video = None
+                img = open(jpg, "rb").read() if jpg and os.path.exists(jpg) else None
+                text = f"⏱️ Inviato in ritardo (avviso delle {dhm(t)}):\n{item.get('text', '')}"
+                if not whatsapp_send(text, jpeg_bytes=img if not video else None, video_path=video,
+                                     chats=[item["chat"]] if item.get("chat") else None):
+                    return
+                log(f"[coda] avviso delle {dhm(t)} consegnato in ritardo")
+            for x in (p, jpg):
+                if x and os.path.exists(x):
+                    os.remove(x)
 
     def wellness(self, now):
         hours = cfg("INACTIVITY_HOURS", 10.0)

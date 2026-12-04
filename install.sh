@@ -8,11 +8,17 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 ME="$(id -un)"
 cd "$DIR"
 echo "== CCTV-AI: installo in $DIR per l'utente $ME"
+# versione di OpenWA provata con questo progetto (0.35.0). Aggiornala solo dopo averla provata:
+# un aggiornamento dell'API puo' rompere invio e lettura dei messaggi.
+OPENWA_IMAGE="${OPENWA_IMAGE:-ghcr.io/rmyndharis/openwa@sha256:9fd6fa75f4ab615ad7860416918bb2a7fc1449c2306154cefa229528b637346e}"
 
-# 1) pacchetti (OpenCV con FaceDetectorYN/FaceRecognizerSF = OpenCV >= 4.8, ffmpeg, Docker per OpenWA)
+# 1) pacchetti (OpenCV con FaceDetectorYN/FaceRecognizerSF = OpenCV >= 4.8, ffmpeg, Docker per OpenWA,
+#    smartmontools per la salute dell'SSD, unattended-upgrades per gli aggiornamenti di sicurezza)
 sudo apt-get update
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  python3-opencv python3-numpy ffmpeg docker.io curl ca-certificates
+  python3-opencv python3-numpy ffmpeg docker.io curl ca-certificates smartmontools unattended-upgrades
+printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\nAPT::Periodic::AutocleanInterval "7";\n' \
+  | sudo tee /etc/apt/apt.conf.d/20auto-upgrades >/dev/null
 # su Debian Trixie il comando 'docker' sta in un pacchetto separato
 command -v docker >/dev/null || sudo apt-get install -y docker-cli
 python3 -c "import cv2; cv2.FaceDetectorYN; cv2.FaceRecognizerSF; print('OpenCV', cv2.__version__)"
@@ -36,7 +42,7 @@ if ! sudo docker inspect openwa-api >/dev/null 2>&1; then
     -p 127.0.0.1:2785:2785 -v openwa-data:/app/data \
     -e TZ="$(cat /etc/timezone 2>/dev/null || echo Europe/Rome)" -e AUTO_START_SESSIONS=true \
     -e SSRF_ALLOWED_HOSTS=172.17.0.1 \
-    ghcr.io/rmyndharis/openwa:latest
+    "$OPENWA_IMAGE"
 fi
 
 # 5) servizi systemd (percorso e utente adattati a questa installazione)

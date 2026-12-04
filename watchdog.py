@@ -7,6 +7,8 @@ Controlli:
     suo MAC: se ha cambiato IP aggiorna cctv.env, riavvia la CCTV e lo comunica.
   - bot WhatsApp (OpenWA) collegato (stato sessione 'ready')
   - registrazione continua attiva (cctv-rec: file nuovi negli ultimi 2 min) e bot HAL (hal.service)
+  - salute del Raspberry: temperatura, sottotensione, SSD (SMART, usura), spazio libero
+    (scrive state/health.json, mostrato dal comando /stato)
 Un problema viene segnalato solo se dura 2 controlli di fila (~10 min), una volta sola;
 quando si risolve arriva l'email "risolto".
 
@@ -166,7 +168,73 @@ def check_whatsapp():
     return st == "ready", f"whatsapp: {st}"
 
 
+HEALTH_FILE = os.path.join(BASE, "state", "health.json")  # letto da hal.py per /stato
+
+
+def root_disk():
+    src = subprocess.run(["findmnt", "-no", "SOURCE", "/"], capture_output=True, text=True).stdout.strip()
+    pk = subprocess.run(["lsblk", "-no", "PKNAME", src], capture_output=True, text=True).stdout.strip()
+    return f"/dev/{pk.splitlines()[0]}" if pk else src
+
+
+def check_health():
+    """Salute del Raspberry: temperatura, alimentazione (sottotensione), SSD (SMART), spazio libero.
+    Scrive state/health.json per il comando /stato."""
+    h, problems = {"t": time.time()}, []
+    try:
+        h["temp"] = round(int(open("/sys/class/thermal/thermal_zone0/temp").read()) / 1000, 1)
+        if h["temp"] >= 80:
+            problems.append(f"temperatura alta ({h['temp']} °C)")
+    except (OSError, ValueError):
+        pass
+    try:
+        out = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=10).stdout
+        thr = int(out.strip().split("=")[1], 16)
+        h["throttled"] = thr
+        if thr & 0x1:
+            problems.append("alimentazione insufficiente ADESSO (sottotensione)")
+        elif thr & 0x6:
+            problems.append("processore rallentato adesso (calore o alimentazione)")
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        pass
+    try:
+        dev = root_disk()
+        out = subprocess.run(["sudo", "-n", "smartctl", "-H", "-A", "-d", "sat", dev],
+                             capture_output=True, text=True, timeout=60).stdout
+        m = re.search(r"overall-health self-assessment test result:\s*(\S+)", out)
+        if m:
+            h["smart"] = m.group(1)
+            if m.group(1) != "PASSED":
+                problems.append(f"l'SSD segnala un guasto (SMART: {m.group(1)})")
+        m = re.search(r"^\s*\d+\s+(?:Percent_Lifetime_Remain|Wear_Leveling_Count|Media_Wearout_Indicator)\s+\S+\s+(\d+)", out, re.M)
+        if m:
+            h["ssd_life"] = int(m.group(1))
+            if h["ssd_life"] <= 10:
+                problems.append(f"SSD quasi consumato (vita residua {h['ssd_life']}%)")
+        m = re.search(r"^\s*194\s+Temperature_Celsius\s+.*?-\s+(\d+)", out, re.M)
+        if m:
+            h["ssd_temp"] = int(m.group(1))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    st = os.statvfs(BASE)
+    h["free_gb"] = round(st.f_bavail * st.f_frsize / 1e9, 1)
+    if h["free_gb"] < 20:
+        problems.append(f"SSD quasi pieno ({h['free_gb']} GB liberi)")
+    h["problems"] = problems
+    try:
+        os.makedirs(os.path.dirname(HEALTH_FILE), exist_ok=True)
+        tmp = HEALTH_FILE + ".tmp"
+        json.dump(h, open(tmp, "w"))
+        os.replace(tmp, HEALTH_FILE)
+    except OSError:
+        pass
+    if problems:
+        return False, "; ".join(problems)
+    return True, f"salute ok ({h.get('temp', '?')} °C, SSD {h.get('smart', '?')})"
+
+
 HELP = {
+    "salute": "Il Raspberry Pi segnala un problema hardware. Sottotensione = l'alimentatore non basta o il cavo e' scadente: usa l'alimentatore ufficiale da 5,1 V 3 A. Temperatura alta = controlla che il case sia ventilato e la ventola giri. SSD guasto o consumato = va sostituito presto (i backup dei volti sono sul PC).",
     "cctv": "La CCTV (programma di riconoscimento) non e' attiva. Prova a riavviare il Raspberry Pi staccando e riattaccando la corrente.",
     "camera": "Controlla che la camera Tapo sia accesa e collegata al Wi-Fi (luce fissa). Se l'hai spostata o il router e' stato riavviato potrebbe aver cambiato IP: io la cerco da solo, ma se e' spenta non posso trovarla.",
     "whatsapp": "Il bot HAL 9000 non e' collegato a WhatsApp, quindi gli allarmi NON arrivano nel gruppo. Controlla che il telefono del bot sia acceso e online. Se non si ricollega da solo va rifatto il collegamento (codice di 8 caratteri).",
@@ -183,7 +251,7 @@ def main():
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
     actions = []
     results = {"cctv": check_service(), "camera": check_camera(actions), "whatsapp": check_whatsapp(),
-               "registrazione": check_recording(), "bot": check_service("hal")}
+               "registrazione": check_recording(), "bot": check_service("hal"), "salute": check_health()}
     if not results["camera"][0]:  # camera spenta: la registrazione ferma e' una conseguenza, un solo avviso
         results["registrazione"] = (True, "registrazione in attesa della camera")
     for a in actions:
@@ -201,6 +269,8 @@ def main():
             s["fails"] += 1
             if s["fails"] >= CONFIRM_RUNS and not s["alerted"]:
                 send_mail(f"⚠️ HAL 9000: problema {name}", f"{detail}.\n\n{HELP[name]}")
+                if name == "salute":  # gli altri problemi li vede gia' chi usa il gruppo (o non ci arriverebbero)
+                    wa_notify(f"⚠️ HAL 9000 — salute del Raspberry: {detail}.\n{HELP[name]}")
                 s["alerted"] = True
         state[name] = s
         log(f"{name}: {'OK' if ok else 'KO'} - {detail} (fails={s['fails']})")
