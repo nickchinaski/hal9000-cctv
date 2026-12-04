@@ -49,7 +49,7 @@ Una telecamera IP (es. TP-Link Tapo C210) inquadra la porta di casa. Un Raspberr
 1. Installa **Raspberry Pi OS Lite 64-bit** con Raspberry Pi Imager: utente `cctv`, SSH attivo, fuso orario corretto.
 2. Sul Pi:
    ```bash
-   git clone https://github.com/<utente>/<repo>.git ~/cctv-ai
+   git clone https://github.com/nickchinaski/hal9000-cctv.git ~/cctv-ai
    cd ~/cctv-ai && ./install.sh
    ```
    Lo script installa OpenCV, ffmpeg e Docker, scarica i modelli, avvia OpenWA (versione fissata, 0.35.0) e installa i servizi systemd. Attiva anche gli aggiornamenti di sicurezza automatici.
