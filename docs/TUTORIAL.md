@@ -1,134 +1,136 @@
-# Tutorial: costruisci la tua CCTV "HAL 9000"
+# Tutorial: build your own "HAL 9000" CCTV
 
-Guida passo per passo, pensata anche per chi non ha mai usato un Raspberry Pi.
-Serve circa un pomeriggio. Alla fine avrai una telecamera che riconosce i familiari e
-scrive nel gruppo WhatsApp di famiglia quando alla porta c'è qualcuno che non conosce.
+A step-by-step guide, written for people who have never used a Raspberry Pi.
+It takes about an afternoon. At the end you'll have a camera that recognizes your family
+and posts to the family WhatsApp group when someone it doesn't know is at the door.
 
-![Schema](schema.svg)
+![How it works](schema.svg)
+
+> The bot talks to the family in **Italian** (`/foto`, `/stato`, …). See the language note in the [README](../README.md).
 
 ---
 
-## 1. Cosa comprare (circa 150–200 €)
+## 1. What to buy (about €150–200)
 
-| Cosa | Note |
+| Item | Notes |
 |---|---|
-| Raspberry Pi 4 (4 o 8 GB) | con alimentatore **ufficiale** da 5,1 V 3 A: un alimentatore debole causa blocchi |
-| SSD USB da 256 GB o più | la registrazione continua occupa circa 12 GB al giorno |
-| Telecamera IP con RTSP | es. TP-Link Tapo C200/C210 (circa 20–30 €) |
-| Una SIM con WhatsApp | numero **dedicato** al bot, su un vecchio telefono che resti acceso |
-| Facoltativo: piccolo UPS | così un calo di corrente non spegne tutto |
+| Raspberry Pi 4 (4 or 8 GB) | with the **official** 5.1 V 3 A power supply: a weak supply causes freezes |
+| USB SSD, 256 GB or more | continuous recording takes about 12 GB per day |
+| IP camera with RTSP | e.g. TP-Link Tapo C200/C210 (about €20–30) |
+| A SIM with WhatsApp | a number **dedicated** to the bot, on an old phone that stays on |
+| Optional: small UPS | so a power cut doesn't switch everything off |
 
-## 2. Prepara la telecamera
+## 2. Set up the camera
 
-1. Installa la Tapo con la sua app e collegala al Wi-Fi.
-2. Nell'app: *Impostazioni → Impostazioni avanzate → Account camera*. Crea un nome utente e una password: servono al Raspberry per leggere il video.
-3. Annota l'indirizzo IP della camera (nell'app, *Info dispositivo*).
-4. L'indirizzo del video sarà: `rtsp://UTENTE:PASSWORD@IP_CAMERA:554/stream2`
-5. Posiziona la camera in modo che inquadri **il viso** di chi entra, all'altezza della testa o poco sopra.
+1. Install the Tapo camera with its app and connect it to Wi-Fi.
+2. In the app: *Settings → Advanced settings → Camera account*. Create a username and password: the Raspberry Pi uses them to read the video.
+3. Note the camera's IP address (in the app, *Device info*).
+4. The video address will be: `rtsp://USERNAME:PASSWORD@CAMERA_IP:554/stream2`
+5. Place the camera so that it sees **the face** of whoever comes in, at head height or slightly above.
 
-## 3. Prepara il Raspberry Pi
+## 3. Set up the Raspberry Pi
 
-1. Sul PC scarica **Raspberry Pi Imager** dal sito ufficiale raspberrypi.com.
-2. Collega l'SSD al PC e scegli *Raspberry Pi OS Lite (64-bit)*.
-3. Nelle impostazioni (icona ingranaggio):
-   - nome host `cctv`, utente `cctv` con una password;
-   - attiva **SSH**;
-   - imposta fuso orario e tastiera italiani.
-4. Scrivi l'SSD, collegalo al Pi (porta USB **blu**) e dai corrente. Al primo avvio il Pi impiega qualche minuto.
-5. Dal PC (PowerShell o Terminale) entra nel Pi:
+1. On your PC, download **Raspberry Pi Imager** from the official site, raspberrypi.com.
+2. Connect the SSD to the PC and choose *Raspberry Pi OS Lite (64-bit)*.
+3. In the settings (gear icon):
+   - hostname `cctv`, user `cctv` with a password;
+   - enable **SSH**;
+   - set your time zone and keyboard layout.
+4. Write the SSD, plug it into the Pi (a **blue** USB port) and power it on. The first boot takes a few minutes.
+5. From your PC (PowerShell or Terminal), log in to the Pi:
    ```bash
    ssh cctv@cctv.local
    ```
-   Se `cctv.local` non funziona, usa l'indirizzo IP del Pi, che trovi nella pagina del router.
+   If `cctv.local` doesn't work, use the Pi's IP address, which you can find on your router's page.
 
-> Il Pi non si avvia dall'SSD? Il bootloader potrebbe essere vecchio: avvialo una volta da una microSD con Raspberry Pi OS ed esegui `sudo rpi-eeprom-update -a`.
+> Pi won't boot from the SSD? Its bootloader may be old: boot it once from a microSD card with Raspberry Pi OS and run `sudo rpi-eeprom-update -a`.
 
-## 4. Installa il programma
+## 4. Install the software
 
-Sul Pi:
+On the Pi:
 ```bash
 sudo apt-get install -y git
 git clone https://github.com/nickchinaski/hal9000-cctv.git ~/cctv-ai
 cd ~/cctv-ai && ./install.sh
 ```
-Lo script installa tutto da solo (OpenCV, ffmpeg, Docker, modelli di intelligenza artificiale, servizi). Ci vogliono 10–20 minuti.
-L'elenco dei progetti usati, con i link per scaricarli, è nel README, sezione [Progetti usati e dove scaricarli](../README.md#progetti-usati-e-dove-scaricarli).
+The script installs everything by itself (OpenCV, ffmpeg, Docker, the AI models, the services). It takes 10–20 minutes.
+The list of third-party projects, with download links, is in the README, section [Third-party projects and where to get them](../README.md#third-party-projects-and-where-to-get-them).
 
-Poi apri la configurazione:
+Then open the configuration:
 ```bash
 nano cctv.env
 ```
-Compila almeno:
-- `CCTV_SOURCE=` con l'indirizzo RTSP del punto 2;
-- `CCTV_CAMERA_MAC=` con il MAC della camera, che trovi nell'app Tapo o nel router.
+Fill in at least:
+- `CCTV_SOURCE=` with the RTSP address from step 2;
+- `CCTV_CAMERA_MAC=` with the camera's MAC address, shown in the Tapo app or on your router.
 
-Salva con `Ctrl+O`, Invio, poi `Ctrl+X`.
+Save with `Ctrl+O`, Enter, then `Ctrl+X`.
 
-## 5. Collega WhatsApp
+## 5. Link WhatsApp
 
-1. Sul telefono del bot crea un **gruppo** (es. "HAL 9000") con i familiari che devono ricevere gli avvisi.
-2. Sul Pi:
+1. On the bot's phone, create a **group** (e.g. "HAL 9000") with the family members who should get the alerts.
+2. On the Pi:
    ```bash
    ./openwa-setup.sh
    ```
-3. Lo script mostra un **codice di 8 caratteri**. Sul telefono del bot apri WhatsApp → *Dispositivi collegati → Collega un dispositivo → Collega con numero di telefono*, e inserisci il codice.
-4. Lo script elenca i gruppi: scegli quello creato al punto 1.
+3. The script shows an **8-character code**. On the bot's phone open WhatsApp → *Linked devices → Link a device → Link with phone number instead*, and enter the code.
+4. The script lists the groups: pick the one you created in step 1.
 
-## 6. Insegnagli i volti di famiglia
+## 6. Teach it your family's faces
 
-Per ogni persona servono 5–15 foto del viso (selfie vanno benissimo), con luci e angolazioni diverse.
+Each person needs 5–15 photos of their face (selfies are perfect), with different lighting and angles.
 
-1. Dal PC copia le foto sul Pi, in una cartella col nome della persona:
+1. From your PC, copy the photos to the Pi, into a folder named after the person:
    ```bash
-   scp -r C:\percorso\foto\Mario cctv@cctv.local:cctv-ai/known_faces/
+   scp -r C:\path\to\photos\Mario cctv@cctv.local:cctv-ai/known_faces/
    ```
-2. Sul Pi:
+2. On the Pi:
    ```bash
    cd ~/cctv-ai
    sudo systemctl stop cctv
    python3 cctv.py enroll-folder --name Mario --folder known_faces/Mario
    ```
-3. Il passaggio più importante è la cattura dal vivo. La persona sta davanti alla porta e gira **lentamente** la testa per 25 secondi:
+3. The most important step is the live capture. The person stands in front of the door and **slowly** turns their head for 25 seconds:
    ```bash
    python3 cctv.py enroll --auto --seconds 25 --min-size 70 --name Mario
    sudo systemctl start cctv
    ```
-Ripeti per ogni familiare. Più campioni dal vivo ci sono, meno falsi allarmi arriveranno.
+Repeat for each family member. The more live samples, the fewer false alarms.
 
-## 7. Accendi tutto e prova
+## 7. Switch everything on and test
 
 ```bash
 sudo systemctl restart cctv cctv-rec hal
 sudo systemctl start cctv-watchdog.timer
 ```
-Nel gruppo arriva "✅ HAL 9000: sorveglianza attiva". Prova i comandi scrivendo nel gruppo:
+The group receives "✅ HAL 9000: sorveglianza attiva" ("surveillance active"). Try the commands by writing in the group:
 
-- `/foto` → foto della camera adesso
-- `/stato` → se va tutto bene
-- `/video` → gli ultimi 20 secondi
-- `/aiuto` → tutti i comandi
+- `/foto` → a photo from the camera right now
+- `/stato` → whether everything is fine
+- `/video` → the last 20 seconds
+- `/aiuto` → all commands
 
-Se arriva un allarme per una persona che conoscete, rispondete `/nome Mario`: da quel momento la riconosce.
+If you get an alert for someone you know, reply `/nome Mario`: from then on it recognizes them.
 
-## 8. Ultimi ritocchi (consigliati)
+## 8. Final touches (recommended)
 
-- **Email di emergenza**: `./setup-mail.sh` ti avvisa via email se la camera o WhatsApp si fermano. Serve una *password per le app* di Gmail.
-- **IP fissi**: nel router imposta una *prenotazione DHCP* per il Pi e per la camera.
-- **Sicurezza**: dopo aver verificato che entri con una chiave SSH, disattiva l'accesso con password (vedi il README).
-- **Backup**: sul PC Windows, `backup-cctv.ps1` copia ogni giorno i volti e il diario (vedi il README).
+- **Emergency email**: `./setup-mail.sh` emails you if the camera or WhatsApp stops. It needs a Gmail *app password*.
+- **Fixed IPs**: in your router, set a *DHCP reservation* for the Pi and for the camera.
+- **Security**: once you've checked that you can log in with an SSH key, disable password login (see the README).
+- **Backup**: on a Windows PC, `backup-cctv.ps1` copies the faces and the diary every day (see the README).
 
-## Problemi frequenti
+## Common problems
 
-| Problema | Soluzione |
+| Problem | Fix |
 |---|---|
-| `/stato` dice "Camera NON trasmette" | controlla la camera (luce fissa) e l'indirizzo RTSP in `cctv.env` |
-| Non risponde ai comandi | il telefono del bot deve essere acceso e online; i comandi iniziano con `/` |
-| Troppi "sconosciuto" per un familiare | rifai la cattura dal vivo (punto 6.3) con luce buona |
-| Il Pi si blocca o si riavvia | quasi sempre è l'alimentatore: usa quello ufficiale |
+| `/stato` says "Camera NON trasmette" (camera not streaming) | check the camera (solid light) and the RTSP address in `cctv.env` |
+| No reply to commands | the bot's phone must be on and online; commands start with `/` |
+| A family member keeps showing up as unknown | redo the live capture (step 6.3) in good light |
+| The Pi freezes or reboots | almost always the power supply: use the official one |
 
-Per vedere cosa succede in diretta: `journalctl -u cctv -f`
+To see what's happening live: `journalctl -u cctv -f`
 
 ---
 
-**Privacy**: le registrazioni restano solo sul Pi di casa. Se la camera inquadra spazi comuni o la strada,
-informa chi ci passa (cartello) e rispetta il GDPR.
+**Privacy**: recordings stay on the Pi at home. If the camera sees shared spaces or the street,
+inform people who pass by (a sign) and follow local privacy law (GDPR in the EU).

@@ -1,5 +1,5 @@
 [Unit]
-Description=HAL 9000 - bot WhatsApp della CCTV (comandi, diario, benessere, pulizia)
+Description=HAL 9000 - CCTV WhatsApp bot (commands, diary, wellbeing, cleanup)
 After=network-online.target docker.service cctv.service
 Wants=network-online.target
 

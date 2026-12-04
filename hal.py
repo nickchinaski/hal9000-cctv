@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
-"""HAL 9000 — bot WhatsApp della CCTV + compiti programmati (servizio hal.service).
+"""HAL 9000 — the CCTV's WhatsApp bot + scheduled tasks (hal.service service).
 
-  - legge i messaggi del gruppo WhatsApp (OpenWA, sul Pi) e risponde ai comandi
-    (foto, video, stato, pausa, fuori casa, oggi, "è Mario", ...: scrivi 'aiuto')
-  - riassunto della giornata la sera (CCTV_SUMMARY_HOUR, default 21)
-  - benessere: avvisa se di giorno nessuno passa davanti alla camera per molte ore
-    (CCTV_INACTIVITY_HOURS, default 10; fascia CCTV_DAY, default 8-22)
-  - pulizia: registrazione continua CCTV_REC_DAYS (30) giorni, eventi CCTV_EVENT_DAYS (60),
-    spazio libero minimo CCTV_MIN_FREE_GB (100)
+  - reads the WhatsApp group's messages (OpenWA, on the Pi) and answers commands
+    (foto, video, stato, pausa, fuori casa, oggi, "è Mario", ...: write 'aiuto')
+  - end-of-day summary in the evening (CCTV_SUMMARY_HOUR, default 21)
+  - wellbeing: warns if nobody walks in front of the camera for many hours during the day
+    (CCTV_INACTIVITY_HOURS, default 10; window CCTV_DAY, default 8-22)
+  - cleanup: continuous recordings kept CCTV_REC_DAYS (30) days, events CCTV_EVENT_DAYS (60),
+    minimum free space CCTV_MIN_FREE_GB (100)
 
-Il database dei volti lo scrive SOLO cctv.py: questo bot gli passa le richieste in queue/.
-Uso:  hal.py               (servizio)
-      hal.py --summary     (stampa il diario di oggi)
-      hal.py --cleanup     (esegue subito la pulizia)
+The face database is written ONLY by cctv.py: this bot passes it requests via queue/.
+Usage: hal.py               (service)
+       hal.py --summary     (print today's diary)
+       hal.py --cleanup     (run the cleanup now)
 """
 import json, os, re, shutil, sys, threading, time, urllib.parse, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import cctv  # noqa: E402  (configurazione, invio WhatsApp, clip video, diario)
+import cctv  # noqa: E402  (configuration, WhatsApp sending, video clips, diary)
 from cctv import cfg, read_json, write_json, whatsapp_send  # noqa: E402
 
 STATE = os.path.join(cctv.STATE_DIR, "hal_state.json")
 TMP = os.path.join(cctv.STATE_DIR, "tmp")
-POLL_SECS = 30  # i messaggi arrivano subito via webhook; la lettura periodica e' solo una riserva
+POLL_SECS = 30  # messages arrive immediately via webhook; periodic polling is only a fallback
 STOPWORDS = {"vero", "lui", "lei", "lo", "la", "il", "un", "una", "uno", "ok", "bello", "bella", "mio", "mia",
              "tuo", "tua", "suo", "sua", "qui", "li", "là", "lì", "ora", "tardi", "presto", "giusto", "sbagliato",
              "strano", "chi", "cosa", "questo", "questa", "quello", "quella", "sicuro", "normale", "tutto",
@@ -55,7 +55,7 @@ def day_window(name, default):
 
 
 def daytime_secs(t0, t1, a, b):
-    """Secondi tra t0 e t1 che cadono nella fascia oraria [a, b) di ogni giorno."""
+    """Seconds between t0 and t1 that fall in the hour window [a, b) of each day."""
     tot, t = 0.0, t0
     while t < t1:
         lt = time.localtime(t)
@@ -66,7 +66,7 @@ def daytime_secs(t0, t1, a, b):
     return tot
 
 
-# ---------------- diario ----------------
+# ---------------- diary ----------------
 
 def summary(day, title):
     ev = cctv.read_diary(day)
@@ -99,7 +99,7 @@ def summary(day, title):
     return "\n".join(out)
 
 
-# ---------------- pulizia disco ----------------
+# ---------------- disk cleanup ----------------
 
 def cleanup():
     now = time.time()
@@ -142,7 +142,7 @@ class Hal:
         self.url, self.key, self.sess, self.chats = cctv._wa_cfg()
         self.lock = threading.Lock()
         self.st = read_json(STATE)
-        self.st.setdefault("since", time.time())  # i messaggi precedenti al primo avvio si ignorano
+        self.st.setdefault("since", time.time())  # messages from before the first start are ignored
         self.st.setdefault("done", [])
         self.st.setdefault("enrolled", [])
         self.save()
@@ -157,7 +157,7 @@ class Hal:
     def reply(self, chat, text, jpg=None, video=None):
         return whatsapp_send(text, jpeg_bytes=jpg, video_path=video, chats=[chat])
 
-    # ----- lettura messaggi -----
+    # ----- reading messages -----
     def fetch(self, chat):
         q = urllib.parse.urlencode({"chatId": chat, "limit": 25})
         req = urllib.request.Request(f"{self.url}/sessions/{self.sess}/messages?{q}", headers={"X-API-Key": self.key})
@@ -176,11 +176,11 @@ class Hal:
                 self.accept(chat, m)
 
     def accept(self, chat, m):
-        """Messaggio dal gruppo (da webhook o da lettura periodica): esegue i comandi /, una volta sola.
-        Accetta anche i messaggi scritti dal telefono del bot (in uscita) se iniziano con '/':
-        il bot stesso non manda mai messaggi che iniziano con la barra."""
+        """Message from the group (via webhook or periodic polling): runs / commands, only once.
+        Also accepts messages written from the bot's own phone (outgoing) if they start with '/':
+        the bot itself never sends messages that start with a slash."""
         if chat not in self.chats:
-            return  # solo il gruppo configurato puo' comandare
+            return  # only the configured group can give commands
         ids = {str(v) for k in ("waMessageId", "messageId", "id") for v in [find_key(m, k)] if v}
         keys = ids | id_tokens(ids)
         if not ids:
@@ -202,7 +202,7 @@ class Hal:
     def handle(self, chat, body, m):
         low = re.sub(r"\s+", " ", body.lower()).strip(" .!?")
         if not low.startswith("/"):
-            return  # solo i comandi con la barra: /foto, /stato... (le chiacchiere nel gruppo si ignorano)
+            return  # only slash commands: /foto, /stato... (chatter in the group is ignored)
         low = re.sub(r"@\S+", "", low[1:]).strip()
         for pat, fn in COMMANDS:
             mm = re.fullmatch(pat, low)
@@ -215,7 +215,7 @@ class Hal:
                     self.reply(chat, f"🤖 Ops, errore: {ex}")
                 return
 
-    # ----- comandi -----
+    # ----- commands -----
     def c_aiuto(self, chat, *_):
         self.reply(chat, "\n".join([
             "🤖 *HAL 9000 — comandi* (scriveteli con la barra davanti)",
@@ -267,7 +267,7 @@ class Hal:
         fresh = now - float(s.get("t", 0) or 0) < 60
         cam = ("✅ collegata" if s.get("connected") else "❌ NON trasmette") if fresh else "❌ il riconoscimento non risponde"
         days = sorted(d for d in os.listdir(cctv.REC_DIR)) if os.path.isdir(cctv.REC_DIR) else []
-        segs = [os.path.getmtime(p) for d in days[-2:] for p in  # (la cartella di domani e' gia' pronta, vuota)
+        segs = [os.path.getmtime(p) for d in days[-2:] for p in  # (tomorrow's folder is already prepared, empty)
                 [os.path.join(cctv.REC_DIR, d, f) for f in os.listdir(os.path.join(cctv.REC_DIR, d))]]
         rec_ok = bool(segs) and now - max(segs) < 60
         ndays = sum(1 for d in days if os.listdir(os.path.join(cctv.REC_DIR, d)))
@@ -369,14 +369,14 @@ class Hal:
         alerts = self._open_alerts()
         blob = json.dumps(m, ensure_ascii=False)
         pick = None
-        for a in reversed(alerts):  # 1) risposta (citazione) a un messaggio d'allarme
+        for a in reversed(alerts):  # 1) reply (quote) to an alert message
             if id_tokens(a.get("wa", [])) & set(re.findall(r"[A-Za-z0-9-]{16,}", blob)):
                 pick = a
                 break
         pend = self.st.get("pending_new") or {}
-        if pick is None and time.time() - pend.get("t", 0) < 24 * 3600:  # 2) toccato "Persona nuova"
+        if pick is None and time.time() - pend.get("t", 0) < 24 * 3600:  # 2) tapped "Persona nuova"
             pick = next((a for a in alerts if a["id"] == pend.get("alert")), None)
-        if pick is None:  # 3) altrimenti l'ultimo allarme delle ultime 3 ore
+        if pick is None:  # 3) otherwise the latest alert of the last 3 hours
             recent = [a for a in alerts if time.time() - a["t"] < 3 * 3600]
             pick = recent[-1] if recent else None
         if pick is None:
@@ -418,7 +418,7 @@ class Hal:
         else:
             self.reply(chat, "❌ Non riesco ad annullare (già annullata?).")
 
-    # ----- "pulsanti": sondaggi WhatsApp -----
+    # ----- "buttons": WhatsApp polls -----
     def c_menu(self, chat, *_):
         ids = cctv.whatsapp_poll("🤖 HAL 9000 — tocca cosa vuoi (per ripetere la stessa: togli la spunta e rimettila)",
                                  list(MENU), chats=[chat])
@@ -429,7 +429,7 @@ class Hal:
         ev = payload.get("event") if isinstance(payload, dict) else None
         if ev in ("message.received", "message.sent"):
             os.makedirs(TMP, exist_ok=True)
-            write_json(os.path.join(TMP, "webhook-esempio.json"), payload)  # per diagnosi
+            write_json(os.path.join(TMP, "webhook-esempio.json"), payload)  # for diagnostics
             data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
             self.accept(str(find_key(data, "chatId") or ""), data)
             return
@@ -437,7 +437,7 @@ class Hal:
             return
         pid, sel = find_key(payload, "pollMessageId"), find_key(payload, "selectedOptions") or []
         if not pid or not sel:
-            return  # spunta tolta: niente da fare
+            return  # checkmark removed: nothing to do
         opt = sel[0] if isinstance(sel[0], str) else (sel[0].get("name") or sel[0].get("text") or "")
         key = f"{pid}|{find_key(payload, 'voterId')}|{opt}|{find_key(payload, 'timestamp')}"
         with self.lock:
@@ -490,7 +490,7 @@ class Hal:
                 if set(h.get("events") or []) >= set(events):
                     return "già registrato"
                 req = urllib.request.Request(f"{base}/{h['id']}", headers=hdr, method="DELETE")
-                urllib.request.urlopen(req, timeout=20).read()  # eventi vecchi: lo ricreo
+                urllib.request.urlopen(req, timeout=20).read()  # old events: recreate it
         body = json.dumps({"url": url, "events": events}).encode()
         with urllib.request.urlopen(urllib.request.Request(base, data=body, headers=hdr), timeout=20) as r:
             r.read()
@@ -518,7 +518,7 @@ class Hal:
         srv = ThreadingHTTPServer((cfg("HOOK_HOST", "172.17.0.1"), cfg("HOOK_PORT", 8787)), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-    # ----- compiti programmati -----
+    # ----- scheduled tasks -----
     def tick(self):
         now = time.time()
         lt = time.localtime(now)
@@ -538,8 +538,8 @@ class Hal:
             cleanup()
 
     def flush_outbox(self, now):
-        """Rispedisce gli avvisi che cctv.py non e' riuscito a consegnare (dal piu' vecchio).
-        Al primo invio che fallisce si ferma e riprova al giro dopo; oltre 24 ore li scarta."""
+        """Resends the alerts that cctv.py failed to deliver (oldest first).
+        At the first send that fails it stops and retries on the next round; drops them after 24 hours."""
         d = cctv.OUTBOX_DIR
         if not os.path.isdir(d):
             return
@@ -570,7 +570,7 @@ class Hal:
             return
         s = read_json(cctv.STATUS_FILE)
         if now - float(s.get("t", 0) or 0) > 120 or not s.get("connected"):
-            return  # camera o riconoscimento fermi: ci pensa il watchdog
+            return  # camera or recognition stopped: the watchdog handles it
         last = max(float(s.get("last_person", 0) or 0), self.st["since"])
         mode = cctv.get_mode()
         paused = now < mode["pause_until"]
@@ -596,7 +596,7 @@ class Hal:
 
 
 def find_key(obj, key):
-    """Primo valore di 'key' ovunque dentro dict/list annidati (il formato del webhook non e' documentato)."""
+    """First value of 'key' anywhere inside nested dicts/lists (the webhook format is undocumented)."""
     if isinstance(obj, dict):
         if key in obj:
             return obj[key]
@@ -610,12 +610,12 @@ def find_key(obj, key):
 
 
 def id_tokens(ids):
-    """Parti 'uniche' degli id messaggio WhatsApp (es. 3EB0904854C131A862FC0E), per confrontarli
-    anche quando arrivano scritti in formati diversi."""
+    """'Unique' parts of WhatsApp message ids (e.g. 3EB0904854C131A862FC0E), to compare them
+    even when they arrive written in different formats."""
     return {t for i in ids for t in str(i).split("_") if len(t) >= 16 and "@" not in t}
 
 
-# Pulsanti del menu (opzioni del sondaggio) -> comando
+# Menu buttons (poll options) -> command
 MENU = {
     "📷 Foto adesso": "foto",
     "🎥 Video ultimi 20 secondi": "video",

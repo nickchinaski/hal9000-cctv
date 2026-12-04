@@ -1,5 +1,5 @@
 [Unit]
-Description=Controllo HAL 9000 ogni 5 minuti
+Description=HAL 9000 check every 5 minutes
 
 [Timer]
 OnBootSec=4min

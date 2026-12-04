@@ -1,5 +1,5 @@
 [Unit]
-Description=HAL 9000 watchdog (camera, WhatsApp, CCTV, registrazione) con avviso email
+Description=HAL 9000 watchdog (camera, WhatsApp, CCTV, recording) with email alert
 After=network-online.target docker.service
 
 [Service]

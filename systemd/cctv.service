@@ -1,5 +1,5 @@
 [Unit]
-Description=CCTV-AI riconoscimento volti e persone (camera IP via RTSP)
+Description=CCTV-AI face and person recognition (IP camera via RTSP)
 Wants=network-online.target docker.service
 After=network-online.target docker.service
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=CCTV registrazione continua su SSD (ffmpeg, spezzoni da 10 s)
+Description=CCTV continuous recording to SSD (ffmpeg, 10 s segments)
 After=network-online.target
 Wants=network-online.target
 

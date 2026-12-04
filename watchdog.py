@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Watchdog CCTV-AI: gira ogni 5 minuti (systemd timer) e avvisa via EMAIL se qualcosa non va.
+"""CCTV-AI watchdog: runs every 5 minutes (systemd timer) and sends an EMAIL alert if something is wrong.
 
-Controlli:
-  - servizio cctv.service attivo
-  - camera raggiungibile (porta RTSP 554). Se non risponde, la cerca in rete tramite il
-    suo MAC: se ha cambiato IP aggiorna cctv.env, riavvia la CCTV e lo comunica.
-  - bot WhatsApp (OpenWA) collegato (stato sessione 'ready')
-  - registrazione continua attiva (cctv-rec: file nuovi negli ultimi 2 min) e bot HAL (hal.service)
-  - salute del Raspberry: temperatura, sottotensione, SSD (SMART, usura), spazio libero
-    (scrive state/health.json, mostrato dal comando /stato)
-Un problema viene segnalato solo se dura 2 controlli di fila (~10 min), una volta sola;
-quando si risolve arriva l'email "risolto".
+Checks:
+  - cctv.service is active
+  - camera reachable (RTSP port 554). If it does not answer, it looks for it on the network via its
+    MAC: if the IP changed it updates cctv.env, restarts the CCTV and reports it.
+  - WhatsApp bot (OpenWA) linked (session status 'ready')
+  - continuous recording active (cctv-rec: new files in the last 2 min) and HAL bot (hal.service)
+  - Raspberry health: temperature, undervoltage, SSD (SMART, wear), free space
+    (writes state/health.json, shown by the /stato command)
+A problem is reported only if it lasts 2 consecutive checks (~10 min), once only;
+when it resolves a "risolto" (resolved) email is sent.
 
-Configurazione email: ~/.cctv-mail (creato da setup-mail.sh), righe KEY=VALUE:
-  MAIL_USER=tuo@gmail.com   MAIL_PASS=<password per le app>   MAIL_TO=destinatario
-Uso:  watchdog.py            (controllo normale)
-      watchdog.py --test     (invia una email di prova)
+Email configuration: ~/.cctv-mail (created by setup-mail.sh), KEY=VALUE lines:
+  MAIL_USER=you@gmail.com   MAIL_PASS=<app password>   MAIL_TO=recipient
+Usage: watchdog.py            (normal check)
+       watchdog.py --test     (send a test email)
 """
 import json, os, re, socket, smtplib, subprocess, sys, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -43,7 +43,7 @@ def read_kv(path):
     return d
 
 
-CAMERA_MAC = read_kv(ENV).get("CCTV_CAMERA_MAC", "").lower()  # per ritrovare la camera se cambia IP
+CAMERA_MAC = read_kv(ENV).get("CCTV_CAMERA_MAC", "").lower()  # to find the camera again if its IP changes
 
 
 def send_mail(subject, body):
@@ -81,7 +81,7 @@ def wa_notify(text):
             log(f"[wa] invio fallito: {ex}")
 
 
-# ---------------- controlli ----------------
+# ---------------- checks ----------------
 
 def check_service(unit="cctv"):
     r = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True)
@@ -90,7 +90,7 @@ def check_service(unit="cctv"):
 
 
 def check_recording():
-    """Servizio attivo E file nuovi negli ultimi 2 minuti."""
+    """Service active AND new files in the last 2 minutes."""
     ok, detail = check_service("cctv-rec")
     if not ok:
         return ok, detail
@@ -120,7 +120,7 @@ def camera_ip():
 
 
 def find_camera_by_mac():
-    """Bussa alla porta 554 di tutta la /24, poi legge la tabella ARP cercando il MAC della camera."""
+    """Probes port 554 across the whole /24, then reads the ARP table looking for the camera's MAC."""
     out = subprocess.run(["ip", "-4", "route", "show", "default"], capture_output=True, text=True).stdout
     m = re.search(r"src ([\d.]+)", out) or re.search(r"via ([\d.]+)", out)
     if not m:
@@ -168,7 +168,7 @@ def check_whatsapp():
     return st == "ready", f"whatsapp: {st}"
 
 
-HEALTH_FILE = os.path.join(BASE, "state", "health.json")  # letto da hal.py per /stato
+HEALTH_FILE = os.path.join(BASE, "state", "health.json")  # read by hal.py for /stato
 
 
 def root_disk():
@@ -178,8 +178,8 @@ def root_disk():
 
 
 def check_health():
-    """Salute del Raspberry: temperatura, alimentazione (sottotensione), SSD (SMART), spazio libero.
-    Scrive state/health.json per il comando /stato."""
+    """Raspberry health: temperature, power (undervoltage), SSD (SMART), free space.
+    Writes state/health.json for the /stato command."""
     h, problems = {"t": time.time()}, []
     try:
         h["temp"] = round(int(open("/sys/class/thermal/thermal_zone0/temp").read()) / 1000, 1)
@@ -252,7 +252,7 @@ def main():
     actions = []
     results = {"cctv": check_service(), "camera": check_camera(actions), "whatsapp": check_whatsapp(),
                "registrazione": check_recording(), "bot": check_service("hal"), "salute": check_health()}
-    if not results["camera"][0]:  # camera spenta: la registrazione ferma e' una conseguenza, un solo avviso
+    if not results["camera"][0]:  # camera off: the stopped recording is a consequence, a single alert
         results["registrazione"] = (True, "registrazione in attesa della camera")
     for a in actions:
         send_mail("ℹ️ HAL 9000: camera ritrovata su un nuovo IP", a)
@@ -269,7 +269,7 @@ def main():
             s["fails"] += 1
             if s["fails"] >= CONFIRM_RUNS and not s["alerted"]:
                 send_mail(f"⚠️ HAL 9000: problema {name}", f"{detail}.\n\n{HELP[name]}")
-                if name == "salute":  # gli altri problemi li vede gia' chi usa il gruppo (o non ci arriverebbero)
+                if name == "salute":  # the group users already see the other problems (or the alerts would not get through)
                     wa_notify(f"⚠️ HAL 9000 — salute del Raspberry: {detail}.\n{HELP[name]}")
                 s["alerted"] = True
         state[name] = s

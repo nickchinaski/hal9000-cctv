@@ -1,21 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" font-family="Segoe UI, Helvetica, Arial, sans-serif">
-  <title>HAL 9000: schema di funzionamento</title>
+  <title>HAL 9000: how it works</title>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#5b6470"/>
     </marker>
   </defs>
   <rect width="960" height="520" rx="16" fill="#f7f8fa"/>
-  <text x="480" y="40" text-anchor="middle" font-size="22" font-weight="700" fill="#1f2328">HAL 9000 — CCTV con riconoscimento facciale su Raspberry Pi</text>
-  <text x="480" y="64" text-anchor="middle" font-size="14" fill="#5b6470">tutto gira in casa: nessun cloud, nessun abbonamento</text>
+  <text x="480" y="40" text-anchor="middle" font-size="22" font-weight="700" fill="#1f2328">HAL 9000 — face-recognition CCTV on a Raspberry Pi</text>
+  <text x="480" y="64" text-anchor="middle" font-size="14" fill="#5b6470">everything runs at home: no cloud, no subscription</text>
 
   <!-- Camera -->
   <rect x="30" y="170" width="170" height="130" rx="12" fill="#fff" stroke="#c9ced6" stroke-width="1.5"/>
   <circle cx="115" cy="212" r="24" fill="#1f2328"/>
   <circle cx="115" cy="212" r="12" fill="#3b82f6"/>
   <circle cx="115" cy="212" r="4" fill="#dbeafe"/>
-  <text x="115" y="262" text-anchor="middle" font-size="15" font-weight="700" fill="#1f2328">Telecamera IP</text>
-  <text x="115" y="282" text-anchor="middle" font-size="12" fill="#5b6470">es. Tapo C210 · RTSP</text>
+  <text x="115" y="262" text-anchor="middle" font-size="15" font-weight="700" fill="#1f2328">IP camera</text>
+  <text x="115" y="282" text-anchor="middle" font-size="12" fill="#5b6470">e.g. Tapo C210 · RTSP</text>
 
   <!-- Arrow camera -> Pi -->
   <line x1="200" y1="235" x2="262" y2="235" stroke="#5b6470" stroke-width="2.5" marker-end="url(#a)"/>
@@ -26,30 +26,30 @@
   <text x="478" y="122" text-anchor="middle" font-size="16" font-weight="700" fill="#1b5e20">Raspberry Pi 4 + SSD</text>
 
   <rect x="288" y="138" width="380" height="74" rx="10" fill="#fff" stroke="#a5d6a7"/>
-  <text x="302" y="160" font-size="14" font-weight="700" fill="#1f2328">cctv.py — il "cervello"</text>
-  <text x="302" y="180" font-size="12" fill="#3d444d">volti (YuNet + SFace) · persone (NanoDet) · solo se c'è movimento</text>
-  <text x="302" y="198" font-size="12" fill="#3d444d">camera coperta o girata · foto + video dell'evento · diario</text>
+  <text x="302" y="160" font-size="14" font-weight="700" fill="#1f2328">cctv.py — the "brain"</text>
+  <text x="302" y="180" font-size="12" fill="#3d444d">faces (YuNet + SFace) · people (NanoDet) · only on motion</text>
+  <text x="302" y="198" font-size="12" fill="#3d444d">camera covered or turned · event photo + video · diary</text>
 
   <rect x="288" y="222" width="380" height="56" rx="10" fill="#fff" stroke="#a5d6a7"/>
-  <text x="302" y="244" font-size="14" font-weight="700" fill="#1f2328">rec.sh — registrazione continua</text>
-  <text x="302" y="264" font-size="12" fill="#3d444d">ffmpeg, spezzoni da 10 s, 30 giorni sull'SSD</text>
+  <text x="302" y="244" font-size="14" font-weight="700" fill="#1f2328">rec.sh — continuous recording</text>
+  <text x="302" y="264" font-size="12" fill="#3d444d">ffmpeg, 10 s segments, 30 days on the SSD</text>
 
   <rect x="288" y="288" width="380" height="74" rx="10" fill="#fff" stroke="#a5d6a7"/>
-  <text x="302" y="310" font-size="14" font-weight="700" fill="#1f2328">hal.py — il bot</text>
-  <text x="302" y="330" font-size="12" fill="#3d444d">comandi /foto /video /stato /oggi /pausa /fuori /nome …</text>
-  <text x="302" y="348" font-size="12" fill="#3d444d">riassunto serale · benessere · coda avvisi · pulizia disco</text>
+  <text x="302" y="310" font-size="14" font-weight="700" fill="#1f2328">hal.py — the bot</text>
+  <text x="302" y="330" font-size="12" fill="#3d444d">commands /foto /video /stato /oggi /pausa /nome … (Italian)</text>
+  <text x="302" y="348" font-size="12" fill="#3d444d">evening summary · wellness · alert queue · disk cleanup</text>
 
   <rect x="288" y="372" width="185" height="96" rx="10" fill="#fff" stroke="#a5d6a7"/>
   <text x="300" y="394" font-size="14" font-weight="700" fill="#1f2328">watchdog.py</text>
-  <text x="300" y="414" font-size="12" fill="#3d444d">ogni 5 minuti: servizi,</text>
+  <text x="300" y="414" font-size="12" fill="#3d444d">every 5 minutes: services,</text>
   <text x="300" y="431" font-size="12" fill="#3d444d">camera, WhatsApp,</text>
-  <text x="300" y="448" font-size="12" fill="#3d444d">temperatura, SSD</text>
+  <text x="300" y="448" font-size="12" fill="#3d444d">temperature, SSD</text>
 
   <rect x="483" y="372" width="185" height="96" rx="10" fill="#fff" stroke="#a5d6a7"/>
   <text x="495" y="394" font-size="14" font-weight="700" fill="#1f2328">OpenWA (Docker)</text>
-  <text x="495" y="414" font-size="12" fill="#3d444d">collega un numero</text>
-  <text x="495" y="431" font-size="12" fill="#3d444d">WhatsApp dedicato</text>
-  <text x="495" y="448" font-size="12" fill="#3d444d">al gruppo di famiglia</text>
+  <text x="495" y="414" font-size="12" fill="#3d444d">links a dedicated</text>
+  <text x="495" y="431" font-size="12" fill="#3d444d">WhatsApp number</text>
+  <text x="495" y="448" font-size="12" fill="#3d444d">to the family group</text>
 
   <!-- Arrow Pi -> WhatsApp -->
   <line x1="688" y1="300" x2="742" y2="300" stroke="#25a244" stroke-width="2.5" marker-end="url(#a)" marker-start="url(#a)"/>
@@ -58,27 +58,27 @@
   <rect x="748" y="95" width="185" height="300" rx="14" fill="#fff" stroke="#25a244" stroke-width="2"/>
   <rect x="748" y="95" width="185" height="40" rx="14" fill="#25a244"/>
   <rect x="748" y="120" width="185" height="15" fill="#25a244"/>
-  <text x="840" y="121" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">Gruppo WhatsApp</text>
+  <text x="840" y="121" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">WhatsApp group</text>
   <rect x="760" y="148" width="160" height="70" rx="8" fill="#e7f6ea"/>
-  <text x="768" y="166" font-size="11" font-weight="700" fill="#b42318">⚠ Persona NON</text>
-  <text x="768" y="181" font-size="11" font-weight="700" fill="#b42318">riconosciuta alla porta</text>
+  <text x="768" y="166" font-size="11" font-weight="700" fill="#b42318">⚠ UNKNOWN person</text>
+  <text x="768" y="181" font-size="11" font-weight="700" fill="#b42318">at the door</text>
   <rect x="768" y="188" width="56" height="24" rx="3" fill="#c9ced6"/>
-  <text x="832" y="205" font-size="10" fill="#5b6470">foto + video</text>
+  <text x="832" y="205" font-size="10" fill="#5b6470">photo + video</text>
   <rect x="820" y="228" width="100" height="26" rx="8" fill="#d9fdd3"/>
   <text x="870" y="246" text-anchor="middle" font-size="12" fill="#1f2328">/nome Mario</text>
   <rect x="760" y="264" width="160" height="26" rx="8" fill="#e7f6ea"/>
-  <text x="768" y="282" font-size="11" fill="#1f2328">✓ Ok, ora conosco Mario</text>
+  <text x="768" y="282" font-size="11" fill="#1f2328">✓ Ok, now I know Mario</text>
   <rect x="850" y="300" width="70" height="26" rx="8" fill="#d9fdd3"/>
   <text x="885" y="318" text-anchor="middle" font-size="12" fill="#1f2328">/foto</text>
   <rect x="760" y="336" width="160" height="44" rx="8" fill="#e7f6ea"/>
-  <text x="768" y="354" font-size="11" fill="#1f2328">📋 Diario di oggi:</text>
-  <text x="768" y="370" font-size="11" fill="#1f2328">Nonna 6 volte …</text>
+  <text x="768" y="354" font-size="11" fill="#1f2328">📋 Today's diary:</text>
+  <text x="768" y="370" font-size="11" fill="#1f2328">Grandma: 6 times …</text>
 
   <!-- Email + backup -->
   <rect x="748" y="410" width="185" height="34" rx="8" fill="#fff" stroke="#c9ced6"/>
-  <text x="840" y="432" text-anchor="middle" font-size="12" fill="#1f2328">Email se qualcosa si ferma</text>
+  <text x="840" y="432" text-anchor="middle" font-size="12" fill="#1f2328">Email if something stops</text>
   <rect x="748" y="452" width="185" height="34" rx="8" fill="#fff" stroke="#c9ced6"/>
-  <text x="840" y="474" text-anchor="middle" font-size="12" fill="#1f2328">Backup volti sul PC</text>
+  <text x="840" y="474" text-anchor="middle" font-size="12" fill="#1f2328">Face backup to the PC</text>
   <line x1="688" y1="427" x2="742" y2="427" stroke="#5b6470" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#a)"/>
   <line x1="688" y1="469" x2="742" y2="469" stroke="#5b6470" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#a)"/>
 </svg>

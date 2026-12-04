@@ -1,5 +1,5 @@
-# Lista BIANCA: si pubblica SOLO cio' che e' elencato qui sotto con "!".
-# Tutto il resto (volti, foto, registrazioni, credenziali, configurazione, backup) resta fuori.
+# WHITELIST: ONLY what is listed below with "!" is published.
+# Everything else (faces, photos, recordings, credentials, configuration, backups) stays out.
 *
 !.gitignore
 !README.md

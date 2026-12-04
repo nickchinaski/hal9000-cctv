@@ -1,145 +1,147 @@
-# HAL 9000 — CCTV con riconoscimento facciale su Raspberry Pi
+# HAL 9000 — Face-recognition CCTV on a Raspberry Pi
 
-*Self-hosted AI doorway camera: face recognition (known / unknown), person detection, WhatsApp alerts with video clips, slash-command bot, daily diary and wellness checks for an elderly relative — all running locally on a Raspberry Pi 4. Documentation in Italian.*
+*Self-hosted AI doorway camera: face recognition (known / unknown), person detection, WhatsApp alerts with video clips, a slash-command bot, a daily diary and wellness checks for an elderly relative — all running locally on a Raspberry Pi 4.*
 
-Una telecamera IP (es. TP-Link Tapo C210) inquadra la porta di casa. Un Raspberry Pi 4 riconosce i volti dei familiari e, se entra qualcuno che **non conosce**, manda nel gruppo WhatsApp foto e video. Tutto gira in locale: nessun cloud, nessun abbonamento.
+An IP camera (e.g. TP-Link Tapo C210) watches the front door. A Raspberry Pi 4 recognizes family members' faces and, when someone it **doesn't know** comes in, sends a photo and a video to a WhatsApp group. Everything runs locally: no cloud, no subscription.
 
-![Schema di funzionamento](docs/schema.svg)
+![How it works](docs/schema.svg)
 
-> **Vuoi costruirlo?** Segui il [tutorial passo per passo](docs/TUTORIAL.md): cosa comprare, come preparare camera e Raspberry, come collegare WhatsApp e insegnargli i volti.
+> **Want to build one?** Follow the [step-by-step tutorial](docs/TUTORIAL.md): what to buy, how to set up the camera and the Raspberry Pi, how to link WhatsApp and teach it the faces.
 
-## Cosa fa
+> **Language note:** the code and documentation are in English, but the bot talks to the family **in Italian** (commands such as `/foto`, alert messages, emails). Translating those strings is all it takes to use it in another language.
 
-- **Riconoscimento volti** con OpenCV (YuNet + SFace): verde = noto, rosso = sconosciuto. L'allarme scatta solo se il volto resta sconosciuto per 4 secondi, mai su un singolo fotogramma.
-- **Auto-apprendimento sicuro**: aggiunge da solo nuove foto di una persona già nota, ma solo con un riconoscimento molto sicuro, per non "imparare" un estraneo.
-- **Rilevamento persone** (NanoDet-Plus): vede anche chi passa di spalle o al buio.
-  - Di **notte** o in modalità **fuori casa** questo fa scattare l'avviso.
-  - Di giorno finisce solo nel diario (chi esce di casa è sempre di spalle).
-- **Registrazione continua** sull'SSD in spezzoni da 10 secondi, conservata 30 giorni. Gli **eventi** (foto e video) restano 60 giorni. Se lo spazio scende sotto una soglia, cancella prima le registrazioni più vecchie.
-- **Allarmi WhatsApp** con foto subito e un video di circa 25 secondi poco dopo, tramite [OpenWA](https://github.com/rmyndharis/OpenWA) sul Pi. Telegram è un'alternativa facoltativa.
-- **Bot nel gruppo**: risponde solo ai messaggi che iniziano con `/`, quindi i normali messaggi tra i familiari vengono ignorati.
+## Features
 
-  | Comando | Cosa fa |
+- **Face recognition** with OpenCV (YuNet + SFace): green = known, red = unknown. An alert fires only if a face stays unknown for 4 seconds, never on a single frame.
+- **Safe self-learning**: it adds new samples of an already-known person on its own, but only on very confident matches, so it can never "learn" a stranger.
+- **Person detection** (NanoDet-Plus): it also sees people with their back turned or in the dark.
+  - At **night** or in **away** mode this triggers an alert.
+  - During the day it only goes to the diary (people leaving the house always have their back to the camera).
+- **Continuous recording** to the SSD in 10-second segments, kept for 30 days. **Events** (photos and videos) are kept for 60 days. When free space drops below a threshold, the oldest recordings are deleted first.
+- **WhatsApp alerts**: a photo immediately and a ~25-second video shortly after, through [OpenWA](https://github.com/rmyndharis/OpenWA) running on the Pi. Telegram is an optional alternative.
+- **Group bot**: it only answers messages that start with `/`, so normal chat between family members is ignored. Commands are in Italian:
+
+  | Command | What it does |
   |---|---|
-  | `/foto` | foto dalla camera adesso |
-  | `/video` · `/video 60` | video degli ultimi 20 s / dell'ultimo minuto |
-  | `/stato` | camera, registrazione, spazio libero, ultima persona vista, salute del Raspberry |
-  | `/oggi` · `/ieri` | diario: chi è passato e quando |
-  | `/pausa 2h` · `/riprendi` | sospende o riattiva gli avvisi (anche `30m`, `1g`) |
-  | `/fuori` · `/casa` | casa vuota: avviso per chiunque passi · ritorno alla modalità normale |
-  | `/nome Mario` | dopo un allarme: "lo sconosciuto è Mario", che da quel momento viene riconosciuto |
-  | `/annulla` | annulla l'ultima registrazione di un volto |
-  | `/persone` · `/aiuto` | chi conosce · elenco comandi |
+  | `/foto` | photo from the camera right now |
+  | `/video` · `/video 60` | video of the last 20 s / of the last minute |
+  | `/stato` | camera, recording, free space, last person seen, Raspberry Pi health |
+  | `/oggi` · `/ieri` | diary: who came by and when (today / yesterday) |
+  | `/pausa 2h` · `/riprendi` | pause or resume alerts (also `30m`, `1g` = 1 day) |
+  | `/fuori` · `/casa` | house empty: alert for anyone who passes · back to normal mode |
+  | `/nome Mario` | after an alert: "the stranger is Mario", who is recognized from then on |
+  | `/annulla` | undo the last face enrollment |
+  | `/persone` · `/aiuto` | who it knows · list of commands |
 
-- **Diario e benessere**: riassunto ogni sera alle 21. Un avviso gentile arriva se di giorno nessuno passa davanti alla camera per molte ore (pensato per un genitore anziano che vive da solo). Di notte, se un familiare passa alla porta, arriva un messaggio informativo.
-- **Camera manomessa**: se l'inquadratura resta coperta, abbagliata, sfocata o girata per più di un minuto (senza persone davanti), arriva un avviso con foto. Se la camera è stata spostata apposta, dopo 15 minuti accetta la nuova inquadratura.
-- **Nessun allarme perso**: se internet o WhatsApp non rispondono, gli avvisi restano in coda e vengono spediti appena possibile, con l'ora originale (scartati dopo 24 ore).
-- **Watchdog** ogni 5 minuti: controlla programma, camera, WhatsApp, registrazione e bot, e manda un'email (Gmail) se qualcosa si ferma.
-  - Se il router cambia l'IP della camera, la ritrova tramite il suo MAC e aggiorna la configurazione da solo.
-  - Controlla anche la **salute del Raspberry**: temperatura, sottotensione dell'alimentatore, SSD (SMART e usura) e spazio libero. Questi problemi arrivano anche nel gruppo WhatsApp.
-- **Backup** giornaliero dei volti e del diario su un PC Windows (`backup-cctv.ps1`).
+- **Diary and wellness**: a summary every evening at 21:00. A gentle alert is sent if nobody passes in front of the camera for many daytime hours (designed for an elderly parent living alone). At night, an informational message is sent when a family member is at the door.
+- **Camera tampering**: if the view stays covered, glared, blurred or turned for more than a minute (with nobody in front of it), an alert with a photo is sent. If the camera was moved on purpose, it accepts the new view after 15 minutes.
+- **No lost alerts**: if the internet or WhatsApp is down, alerts are queued and sent as soon as possible, with the original time (dropped after 24 hours).
+- **Watchdog** every 5 minutes: checks the program, camera, WhatsApp, recording and bot, and sends an email (Gmail) if something stops.
+  - If the router changes the camera's IP address, it finds the camera again by its MAC address and updates the configuration on its own.
+  - It also checks the **Raspberry Pi's health**: temperature, power-supply undervoltage, SSD (SMART and wear) and free space. These problems are also posted to the WhatsApp group.
+- **Daily backup** of faces and diary to a Windows PC (`backup-cctv.ps1`).
 
 ## Hardware
 
-- Raspberry Pi 4 (consigliati 4–8 GB) e alimentatore ufficiale.
-- SSD USB (consigliato per la registrazione continua: circa 12 GB al giorno con la Tapo C210 in alta qualità). Il Pi 4 si avvia direttamente dall'SSD, senza microSD.
-  - Se il Pi non si avvia da USB, aggiorna il bootloader (`BOOT_ORDER=0xf14`).
-  - Alcuni adattatori SSD (JMicron `152d:0577`) bloccano il Pi 4 con UAS: aggiungi `usb-storage.quirks=152d:0577:u` a `cmdline.txt`.
-- Una telecamera IP con **RTSP**: Tapo C200/C210/C220 vanno bene, attivando l'"account camera" nell'app Tapo.
-- Una SIM o un numero WhatsApp **dedicato** al bot, su un telefono che resti acceso e connesso.
+- Raspberry Pi 4 (4–8 GB recommended) and the official power supply.
+- USB SSD (recommended for continuous recording: about 12 GB per day with the Tapo C210 at high quality). The Pi 4 boots straight from the SSD, no microSD needed.
+  - If the Pi doesn't boot from USB, update the bootloader (`BOOT_ORDER=0xf14`).
+  - Some SSD adapters (JMicron `152d:0577`) hang the Pi 4 with UAS: add `usb-storage.quirks=152d:0577:u` to `cmdline.txt`.
+- An IP camera with **RTSP**: Tapo C200/C210/C220 work well once the "camera account" is enabled in the Tapo app.
+- A SIM / WhatsApp number **dedicated** to the bot, on a phone that stays on and connected.
 
-## Installazione
+## Installation
 
-1. Installa **Raspberry Pi OS Lite 64-bit** con Raspberry Pi Imager: utente `cctv`, SSH attivo, fuso orario corretto.
-2. Sul Pi:
+1. Install **Raspberry Pi OS Lite 64-bit** with Raspberry Pi Imager: user `cctv`, SSH enabled, correct time zone.
+2. On the Pi:
    ```bash
    git clone https://github.com/nickchinaski/hal9000-cctv.git ~/cctv-ai
    cd ~/cctv-ai && ./install.sh
    ```
-   Lo script installa OpenCV, ffmpeg e Docker, scarica i modelli, avvia OpenWA (versione fissata, 0.35.0) e installa i servizi systemd. Attiva anche gli aggiornamenti di sicurezza automatici.
-3. Compila `cctv.env` (vedi [`cctv.env.example`](cctv.env.example)): URL RTSP della camera e suo MAC.
-4. Collega WhatsApp e scegli il gruppo: `./openwa-setup.sh`. Ti dà un codice di 8 caratteri da inserire sul telefono del bot, in *Dispositivi collegati → Collega con numero di telefono*.
-5. Registra i familiari, partendo da qualche selfie (5–15 foto per persona, con luci e angolazioni diverse):
+   The script installs OpenCV, ffmpeg and Docker, downloads the models, starts OpenWA (pinned version 0.35.0) and installs the systemd services. It also enables automatic security updates.
+3. Fill in `cctv.env` (see [`cctv.env.example`](cctv.env.example)): the camera's RTSP URL and its MAC address.
+4. Link WhatsApp and pick the group: `./openwa-setup.sh`. It gives you an 8-character code to enter on the bot's phone, under *Linked devices → Link with phone number*.
+5. Enroll the family, starting from a few selfies (5–15 photos per person, with different lighting and angles):
    ```bash
-   mkdir -p known_faces/Mario     # copia qui le foto
-   sudo systemctl stop cctv       # il DB dei volti lo scrive un solo programma alla volta
+   mkdir -p known_faces/Mario     # copy the photos here
+   sudo systemctl stop cctv       # only one program at a time may write the face database
    python3 cctv.py enroll-folder --name Mario --folder known_faces/Mario
    ```
-   Poi, per migliorare molto il riconoscimento, fai 25 secondi di cattura live davanti alla porta, girando lentamente la testa:
+   Then, to improve recognition a lot, do a 25-second live capture in front of the door, slowly turning the head:
    ```bash
    python3 cctv.py enroll --auto --seconds 25 --min-size 70 --name Mario
    sudo systemctl start cctv
    ```
-6. Avvia tutto: `sudo systemctl restart cctv cctv-rec hal && sudo systemctl start cctv-watchdog.timer`
-7. Facoltativo: email del watchdog con `./setup-mail.sh`. Serve una *password per le app* di Gmail, che si crea con la verifica in due passaggi attiva.
-8. Consigliato: accesso SSH **solo con chiave**. Prima verifica di entrare con la tua chiave, poi:
+6. Start everything: `sudo systemctl restart cctv cctv-rec hal && sudo systemctl start cctv-watchdog.timer`
+7. Optional: watchdog emails with `./setup-mail.sh`. It needs a Gmail *app password*, which requires 2-step verification.
+8. Recommended: **key-only** SSH access. First make sure you can log in with your key, then:
    ```bash
-   printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' | sudo tee /etc/ssh/sshd_config.d/10-solo-chiave.conf
+   printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' | sudo tee /etc/ssh/sshd_config.d/10-key-only.conf
    sudo sshd -t && sudo systemctl reload ssh
    ```
-   Fissa anche gli IP del Pi e della camera nel router (prenotazione DHCP) e, se puoi, usa un piccolo UPS.
+   Also reserve fixed IPs for the Pi and the camera in your router (DHCP reservation) and, if you can, use a small UPS.
 
-## Come funziona
+## How it works
 
-| File | Ruolo |
+| File | Role |
 |---|---|
-| `cctv.py` | servizio `cctv`: legge lo stream RTSP, riconosce volti e persone, scrive diario ed eventi, manda allarmi e clip. È l'**unico** programma che scrive il database dei volti. |
-| `hal.py` | servizio `hal`: bot WhatsApp (riceve i messaggi del gruppo all'istante via webhook di OpenWA), riassunto serale, controllo benessere, coda degli avvisi non consegnati, pulizia del disco. Le richieste a `cctv.py` passano dalla cartella `queue/`. |
-| `rec.sh` | servizio `cctv-rec`: ffmpeg registra lo stream ad alta qualità in `rec/AAAA-MM-GG/HH-MM-SS.mp4`. |
-| `watchdog.py` | timer `cctv-watchdog`: controlli (servizi, camera, WhatsApp, salute del Raspberry) ed email. |
-| `backup-cctv.ps1` | backup giornaliero su un PC Windows (Utilità di pianificazione). |
+| `cctv.py` | `cctv` service: reads the RTSP stream, recognizes faces and people, writes the diary and events, sends alerts and clips. It is the **only** program that writes the face database. |
+| `hal.py` | `hal` service: WhatsApp bot (receives group messages instantly via an OpenWA webhook), evening summary, wellness check, queue of undelivered alerts, disk cleanup. Requests to `cctv.py` go through the `queue/` folder. |
+| `rec.sh` | `cctv-rec` service: ffmpeg records the high-quality stream to `rec/YYYY-MM-DD/HH-MM-SS.mp4`. |
+| `watchdog.py` | `cctv-watchdog` timer: checks (services, camera, WhatsApp, Raspberry Pi health) and emails. |
+| `backup-cctv.ps1` | daily backup to a Windows PC (Task Scheduler). |
 
-Dati di runtime (esclusi dal repository): `faces_db.pkl`, `known_faces/`, `events/`, `rec/`, `diary/`, `state/`, `cctv.env`.
+Runtime data (excluded from the repository): `faces_db.pkl`, `known_faces/`, `events/`, `rec/`, `diary/`, `state/`, `cctv.env`.
 
-Comandi utili:
+Useful commands:
 ```bash
-journalctl -u cctv -f                 # cosa vede in diretta
-python3 cctv.py list                  # volti registrati
-python3 cctv.py person-test foto.jpg  # prova il rilevatore di persone
-python3 cctv.py clip --secs 20        # crea un video dalla registrazione
-python3 hal.py --summary              # diario di oggi
+journalctl -u cctv -f                 # what it sees, live
+python3 cctv.py list                  # enrolled faces
+python3 cctv.py person-test photo.jpg # test the person detector
+python3 cctv.py clip --secs 20        # make a video from the recording
+python3 hal.py --summary              # today's diary
 ```
 
-Su un Pi 4 tutto insieme usa circa il 50–70% di **un** core: il riconoscimento parte solo quando c'è movimento.
+On a Pi 4 everything together uses about 50–70% of **one** core: recognition only runs when there is motion. Power draw is about 5–7 W including the SSD.
 
-## Privacy e note legali
+## Privacy and legal notes
 
-- **Volti, registrazioni e configurazione restano sul Pi** e non vanno mai caricati nel repository: il `.gitignore` li esclude.
-- Riprendere **dentro casa propria** è in genere consentito. Non inquadrate spazi pubblici o condominiali, e informate chi frequenta la casa (ospiti, collaboratori domestici, badanti). La camera registra anche l'**audio**: per toglierlo, usate `-an` in `rec.sh`.
-- Il riconoscimento facciale tratta dati biometrici: usatelo solo per la vostra famiglia, con il consenso delle persone registrate.
-- OpenWA è un client **non ufficiale** di WhatsApp. Usate un numero dedicato, a vostro rischio.
+- **Faces, recordings and configuration stay on the Pi** and must never be committed to the repository: the `.gitignore` excludes them.
+- Recording **inside your own home** is generally allowed. Don't film public or shared spaces, and inform people who visit the house (guests, housekeepers, carers). The camera also records **audio**: to remove it, use `-an` in `rec.sh`.
+- Face recognition processes biometric data: use it only for your own family, with the consent of the people you enroll (GDPR in the EU).
+- OpenWA is an **unofficial** WhatsApp client. Use a dedicated number, at your own risk.
 
-## Progetti usati e dove scaricarli
+## Third-party projects and where to get them
 
-HAL 9000 si appoggia a questi progetti open source. **Non serve scaricarli a mano**: `install.sh` e `download-models.sh` li installano da soli. I link servono a capire da dove arrivano, a leggerne le licenze e ad aggiornarli.
+HAL 9000 builds on these open-source projects. **You don't need to download them by hand**: `install.sh` and `download-models.sh` install them for you. The links show where each piece comes from, its license, and where to look for updates.
 
-**Intelligenza artificiale** (modelli ONNX, scaricati da `download-models.sh` nella cartella `models/`, non inclusi nel repository)
+**AI models** (ONNX, downloaded by `download-models.sh` into `models/`, not included in the repository)
 
-| Modello | A cosa serve | Download | Progetto originale | Licenza |
+| Model | Purpose | Download | Original project | License |
 |---|---|---|---|---|
-| YuNet | trova i volti nell'immagine | [OpenCV Zoo › face_detection_yunet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) | [libfacedetection](https://github.com/ShiqiYu/libfacedetection) | MIT |
-| SFace | riconosce *di chi* è il volto | [OpenCV Zoo › face_recognition_sface](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) | [SFace](https://github.com/zhongyy/SFace) | Apache-2.0 |
-| NanoDet-Plus | trova le persone, anche di spalle | [OpenCV Zoo › object_detection_nanodet](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_nanodet) | [NanoDet](https://github.com/RangiLyu/nanodet) | Apache-2.0 |
+| YuNet | finds faces in the image | [OpenCV Zoo › face_detection_yunet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) | [libfacedetection](https://github.com/ShiqiYu/libfacedetection) | MIT |
+| SFace | recognizes *whose* face it is | [OpenCV Zoo › face_recognition_sface](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) | [SFace](https://github.com/zhongyy/SFace) | Apache-2.0 |
+| NanoDet-Plus | finds people, even from behind | [OpenCV Zoo › object_detection_nanodet](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_nanodet) | [NanoDet](https://github.com/RangiLyu/nanodet) | Apache-2.0 |
 
-**Programmi e librerie**
+**Software and libraries**
 
-| Progetto | A cosa serve | Come si installa |
+| Project | Purpose | How it is installed |
 |---|---|---|
-| [OpenCV](https://github.com/opencv/opencv) (≥ 4.8) | legge il video ed esegue i modelli | `apt install python3-opencv` (da `install.sh`) |
-| [NumPy](https://github.com/numpy/numpy) | calcoli sulle immagini | `apt install python3-numpy` |
-| [FFmpeg](https://ffmpeg.org) ([codice](https://github.com/FFmpeg/FFmpeg)) | registrazione continua e video degli avvisi | `apt install ffmpeg` |
-| [OpenWA](https://github.com/rmyndharis/OpenWA) | collega un numero WhatsApp al Raspberry (API locale). Si basa su [whatsapp-web.js](https://github.com/pedroslopez/whatsapp-web.js) / [Baileys](https://github.com/WhiskeySockets/Baileys) | immagine Docker `ghcr.io/rmyndharis/openwa`, versione 0.35.0 fissata in `install.sh` |
-| [Docker](https://docs.docker.com/engine/) | fa girare OpenWA in un contenitore isolato | `apt install docker.io` |
-| [smartmontools](https://github.com/smartmontools/smartmontools) | legge lo stato di salute dell'SSD | `apt install smartmontools` |
-| [unattended-upgrades](https://wiki.debian.org/UnattendedUpgrades) | aggiornamenti di sicurezza automatici | `apt install unattended-upgrades` |
+| [OpenCV](https://github.com/opencv/opencv) (≥ 4.8) | reads the video and runs the models | `apt install python3-opencv` (by `install.sh`) |
+| [NumPy](https://github.com/numpy/numpy) | image maths | `apt install python3-numpy` |
+| [FFmpeg](https://ffmpeg.org) ([source](https://github.com/FFmpeg/FFmpeg)) | continuous recording and alert videos | `apt install ffmpeg` |
+| [OpenWA](https://github.com/rmyndharis/OpenWA) | links a WhatsApp number to the Pi (local API). Built on [whatsapp-web.js](https://github.com/pedroslopez/whatsapp-web.js) / [Baileys](https://github.com/WhiskeySockets/Baileys) | Docker image `ghcr.io/rmyndharis/openwa`, version 0.35.0 pinned in `install.sh` |
+| [Docker](https://docs.docker.com/engine/) | runs OpenWA in an isolated container | `apt install docker.io` |
+| [smartmontools](https://github.com/smartmontools/smartmontools) | reads the SSD's health | `apt install smartmontools` |
+| [unattended-upgrades](https://wiki.debian.org/UnattendedUpgrades) | automatic security updates | `apt install unattended-upgrades` |
 
-**Per preparare il Raspberry**
+**To prepare the Raspberry Pi**
 
-| Progetto | A cosa serve |
+| Project | Purpose |
 |---|---|
-| [Raspberry Pi OS Lite 64-bit](https://www.raspberrypi.com/software/operating-systems/) | sistema operativo del Pi |
-| [Raspberry Pi Imager](https://www.raspberrypi.com/software/) ([codice](https://github.com/raspberrypi/rpi-imager)) | scrive il sistema sull'SSD dal PC |
+| [Raspberry Pi OS Lite 64-bit](https://www.raspberrypi.com/software/operating-systems/) | the Pi's operating system |
+| [Raspberry Pi Imager](https://www.raspberrypi.com/software/) ([source](https://github.com/raspberrypi/rpi-imager)) | writes the OS to the SSD from your PC |
 
-Grazie a tutti gli autori di questi progetti.
+Thanks to the authors of all these projects.
 
-Licenza del codice di HAL 9000: MIT (vedi [LICENSE](LICENSE)). I modelli e i programmi elencati sopra hanno le loro licenze.
+HAL 9000 code license: MIT (see [LICENSE](LICENSE)). The models and software listed above have their own licenses.

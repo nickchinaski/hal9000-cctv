@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-CCTV-AI — prototipo riconoscimento volti (noto / SCONOSCIUTO)
-Stack leggero e portabile (gira identico su PC e su Raspberry Pi 4):
-  OpenCV YuNet (rilevamento volti) + SFace (riconoscimento).
+CCTV-AI — face recognition prototype (known / SCONOSCIUTO)
+Lightweight, portable stack (runs identically on a PC and on a Raspberry Pi 4):
+  OpenCV YuNet (face detection) + SFace (recognition).
 
-Uso:
-  python cctv.py enroll --name Mario       # registra un volto noto dalla webcam
-  python cctv.py watch                     # sorveglianza live: verde=noto, rosso=SCONOSCIUTO
-  python cctv.py list                      # elenca i volti registrati
-  python cctv.py selftest                  # prova senza finestra (per verifica)
+Usage:
+  python cctv.py enroll --name Mario       # enroll a known face from the webcam
+  python cctv.py watch                     # live surveillance: green=known, red=SCONOSCIUTO
+  python cctv.py list                      # list the enrolled faces
+  python cctv.py selftest                  # windowless test run (for verification)
 
-Tasti in 'watch'/'enroll':  SPACE=cattura (enroll)   q/ESC=esci
+Keys in 'watch'/'enroll':  SPACE=capture (enroll)   q/ESC=quit
 """
 import argparse, os, pickle, sys, time, threading, json, uuid, glob, subprocess, shutil
 import urllib.request, urllib.parse
@@ -24,19 +24,19 @@ SFACE = os.path.join(MODELS, "face_recognition_sface_2021dec.onnx")
 NANODET = os.path.join(MODELS, "object_detection_nanodet_2022nov.onnx")
 DB_PATH = os.path.join(BASE, "faces_db.pkl")
 
-# Cartelle di lavoro (condivise con hal.py, il bot WhatsApp)
-STATE_DIR = os.path.join(BASE, "state")      # stato, modalita', allarmi recenti
-QUEUE_DIR = os.path.join(BASE, "queue")      # richieste dal bot (foto, registra volto)
-EVENTS_DIR = os.path.join(BASE, "events")    # foto/video degli eventi, per giorno
-DIARY_DIR = os.path.join(BASE, "diary")      # diario giornaliero (jsonl)
-REC_DIR = os.path.join(BASE, "rec")          # registrazione continua (cctv-rec.service)
+# Working folders (shared with hal.py, the WhatsApp bot)
+STATE_DIR = os.path.join(BASE, "state")      # state, mode, recent alarms
+QUEUE_DIR = os.path.join(BASE, "queue")      # requests from the bot (photo, enroll face)
+EVENTS_DIR = os.path.join(BASE, "events")    # event photos/videos, per day
+DIARY_DIR = os.path.join(BASE, "diary")      # daily diary (jsonl)
+REC_DIR = os.path.join(BASE, "rec")          # continuous recording (cctv-rec.service)
 STATUS_FILE = os.path.join(STATE_DIR, "status.json")
 MODE_FILE = os.path.join(STATE_DIR, "mode.json")
 ALERTS_FILE = os.path.join(STATE_DIR, "alerts.json")
 
 
 def cfg(name, default):
-    """Impostazione da cctv.env (variabile CCTV_<NAME>), col tipo del default."""
+    """Setting from cctv.env (variable CCTV_<NAME>), cast to the type of the default."""
     v = os.environ.get("CCTV_" + name)
     if v is None or v.strip() == "":
         return default
@@ -55,7 +55,7 @@ def read_json(path, default=None):
 
 
 def write_json(path, data):
-    """Scrittura atomica (niente file a meta' se manca la corrente o se l'altro processo legge)."""
+    """Atomic write (no half-written file on power loss or while the other process reads)."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -64,7 +64,7 @@ def write_json(path, data):
 
 
 def get_mode():
-    """{'armed': bool, 'pause_until': epoch}. 'armed' = nessuno in casa: allarme per chiunque."""
+    """{'armed': bool, 'pause_until': epoch}. 'armed' = nobody home: alarm for anyone."""
     m = read_json(MODE_FILE)
     return {"armed": bool(m.get("armed", False)), "pause_until": float(m.get("pause_until", 0) or 0)}
 
@@ -74,7 +74,7 @@ def is_paused(now=None):
 
 
 def is_night(now=None):
-    """Fascia notturna da CCTV_NIGHT (es. '23-6' = dalle 23:00 alle 06:00)."""
+    """Night window from CCTV_NIGHT (e.g. '23-6' = from 23:00 to 06:00)."""
     try:
         a, b = (int(x) for x in cfg("NIGHT", "23-6").split("-"))
     except ValueError:
@@ -84,7 +84,7 @@ def is_night(now=None):
 
 
 def diary_log(ev, **kw):
-    """Aggiunge una riga al diario del giorno: diary/AAAA-MM-GG.jsonl"""
+    """Append a line to the day's diary: diary/YYYY-MM-DD.jsonl"""
     now = time.time()
     rec = {"t": round(now, 1), "h": time.strftime("%H:%M:%S", time.localtime(now)), "ev": ev}
     rec.update(kw)
@@ -95,7 +95,7 @@ def diary_log(ev, **kw):
 
 
 def read_diary(day):
-    """day = 'AAAA-MM-GG' -> lista di eventi."""
+    """day = 'YYYY-MM-DD' -> list of events."""
     out = []
     p = os.path.join(DIARY_DIR, day + ".jsonl")
     if os.path.exists(p):
@@ -107,10 +107,10 @@ def read_diary(day):
     return out
 
 
-# ---------------- registrazione e clip video ----------------
+# ---------------- recording and video clips ----------------
 
 def _rec_segments(t0, t1):
-    """Spezzoni registrati (start_epoch, path) che possono coprire [t0, t1], ordinati."""
+    """Recorded segments (start_epoch, path) that may cover [t0, t1], sorted."""
     days = {time.strftime("%Y-%m-%d", time.localtime(t)) for t in (t0 - 60, t0, t1, t1 + 60)}
     segs = []
     for d in days:
@@ -125,8 +125,8 @@ def _rec_segments(t0, t1):
 
 
 def make_clip(t0, t1, out, max_wait=60, width=1280):
-    """Crea un video mp4 (720p, H.264) dell'intervallo [t0, t1] dalla registrazione continua.
-    Aspetta (fino a max_wait s) che lo spezzone che contiene t1 sia chiuso. Ritorna il path o None."""
+    """Create an mp4 video (720p, H.264) of the interval [t0, t1] from the continuous recording.
+    Waits (up to max_wait s) for the segment containing t1 to be closed. Returns the path or None."""
     deadline = time.time() + max_wait
     while True:
         segs = _rec_segments(t0, t1)
@@ -136,7 +136,7 @@ def make_clip(t0, t1, out, max_wait=60, width=1280):
     use = []
     for i, (st, p) in enumerate(segs):
         if i + 1 >= len(segs):
-            break  # ultimo spezzone: ancora in scrittura, non leggibile
+            break  # last segment: still being written, not readable
         nxt = segs[i + 1][0]
         if st < t1 and nxt > t0:
             use.append((st, p))
@@ -164,16 +164,16 @@ def make_clip(t0, t1, out, max_wait=60, width=1280):
             pass
     return out if os.path.exists(out) and os.path.getsize(out) > 1000 else None
 
-# SFace: stessa identita' se cosine >= ~0.363. Alziamo un filo per prudenza.
+# SFace: same identity if cosine >= ~0.363. Raised slightly to be safe.
 COSINE_THRESHOLD = 0.38
 CAM_W, CAM_H = 1280, 720
 
 
 class StreamReader:
-    """Lettore per stream di rete (RTSP/HTTP) pensato per girare 24/7:
-    - un thread legge di continuo e tiene SOLO l'ultimo frame (niente ritardo
-      che si accumula quando il riconoscimento e' piu' lento dei 15 fps);
-    - se lo stream cade (camera riavviata, Wi-Fi) si riconnette da solo."""
+    """Network stream reader (RTSP/HTTP) designed to run 24/7:
+    - a thread reads continuously and keeps ONLY the latest frame (no lag
+      builds up when recognition is slower than 15 fps);
+    - if the stream drops (camera reboot, Wi-Fi) it reconnects by itself."""
 
     def __init__(self, url):
         os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stimeout;8000000")
@@ -184,8 +184,8 @@ class StreamReader:
         self.t = threading.Thread(target=self._loop, daemon=True)
         self.t.start()
 
-    STALL_SECS = 10        # senza frame per piu' di cosi' -> riconnessione
-    OFFLINE_ALERT_SECS = 300  # camera irraggiungibile da 5 min -> avviso
+    STALL_SECS = 10        # no frames for longer than this -> reconnect
+    OFFLINE_ALERT_SECS = 300  # camera unreachable for 5 min -> alert
 
     def _open(self):
         params = []
@@ -198,7 +198,7 @@ class StreamReader:
             return cv2.VideoCapture(self.url, cv2.CAP_FFMPEG)
 
     def _check_offline(self, lost_since, warned):
-        """Avvisa (una volta) se la camera resta irraggiungibile troppo a lungo."""
+        """Alert (once) if the camera stays unreachable for too long."""
         if not warned and lost_since is not None and time.time() - lost_since >= self.OFFLINE_ALERT_SECS:
             msg = (f"📷❌ CCTV: la camera non trasmette da {int((time.time() - lost_since) // 60)} minuti "
                    f"({time.strftime('%d/%m %H:%M')}). Staccata, senza corrente o senza Wi-Fi?")
@@ -267,7 +267,7 @@ class StreamReader:
 
 
 def resolve_source(args):
-    """--source (URL o indice) > variabile CCTV_SOURCE > --index."""
+    """--source (URL or index) > CCTV_SOURCE variable > --index."""
     src = getattr(args, "source", None) or os.environ.get("CCTV_SOURCE") or None
     if src is None:
         return getattr(args, "index", 0)
@@ -294,11 +294,11 @@ def open_camera(source=0):
     return cap
 
 
-# ---------------- allarmi Telegram ----------------
+# ---------------- Telegram alarms ----------------
 
 def telegram_send(text, jpeg_bytes=None):
-    """Invia un messaggio (con foto opzionale) via Bot API. Token/chat da env:
-    CCTV_TG_TOKEN, CCTV_TG_CHAT. Se mancano, non fa nulla (allarme 'dormiente')."""
+    """Send a message (with optional photo) via the Bot API. Token/chat from env:
+    CCTV_TG_TOKEN, CCTV_TG_CHAT. If missing, does nothing ('dormant' alarm)."""
     token, chat = os.environ.get("CCTV_TG_TOKEN", "").strip(), os.environ.get("CCTV_TG_CHAT", "").strip()
     if not token or not chat:
         return False
@@ -323,7 +323,7 @@ def telegram_send(text, jpeg_bytes=None):
         return False
 
 
-# ---------------- allarmi WhatsApp (OpenWA self-hosted sul Pi) ----------------
+# ---------------- WhatsApp alarms (OpenWA self-hosted on the Pi) ----------------
 
 def _wa_cfg():
     url = os.environ.get("CCTV_WA_URL", "http://127.0.0.1:2785/api").strip().rstrip("/")
@@ -334,7 +334,7 @@ def _wa_cfg():
 
 
 def _msg_ids(obj):
-    """Estrae gli id messaggio WhatsApp dalla risposta di OpenWA (formato non documentato: cerco ovunque)."""
+    """Extract the WhatsApp message ids from the OpenWA response (undocumented format: search everywhere)."""
     ids = []
     if isinstance(obj, dict):
         for k, v in obj.items():
@@ -352,7 +352,7 @@ OUTBOX_DIR = os.path.join(STATE_DIR, "outbox")
 
 
 def outbox_put(chat, text, jpeg_bytes=None, video_path=None):
-    """Messaggio non consegnato (internet/WhatsApp giu'): lo salva, hal.py lo rispedisce appena possibile."""
+    """Undelivered message (internet/WhatsApp down): save it, hal.py resends it as soon as possible."""
     os.makedirs(OUTBOX_DIR, exist_ok=True)
     oid = f"{time.time():.3f}-{uuid.uuid4().hex[:6]}"
     item = {"t": time.time(), "chat": chat, "text": text, "jpg": None, "video": video_path}
@@ -365,10 +365,10 @@ def outbox_put(chat, text, jpeg_bytes=None, video_path=None):
 
 
 def whatsapp_send(text, jpeg_bytes=None, video_path=None, chats=None, outbox=False):
-    """Invia testo, foto+didascalia o video+didascalia via OpenWA ai chatId di CCTV_WA_CHAT
-    (o a 'chats'). Env: CCTV_WA_URL, CCTV_WA_KEY, CCTV_WA_SESSION, CCTV_WA_CHAT.
-    outbox=True: se l'invio fallisce il messaggio va in coda (allarmi: non devono perdersi).
-    Ritorna la lista degli id dei messaggi inviati (vuota = niente inviato)."""
+    """Send text, photo+caption or video+caption via OpenWA to the chatIds in CCTV_WA_CHAT
+    (or to 'chats'). Env: CCTV_WA_URL, CCTV_WA_KEY, CCTV_WA_SESSION, CCTV_WA_CHAT.
+    outbox=True: if sending fails the message is queued (alarms must not get lost).
+    Returns the list of ids of the sent messages (empty = nothing sent)."""
     import base64
     url, key, sess, all_chats = _wa_cfg()
     chats = chats or all_chats
@@ -412,8 +412,8 @@ POLL_IGNORE = "🤷 Non lo so"
 
 
 def whatsapp_poll(question, options, chats=None):
-    """Sondaggio WhatsApp = 'pulsanti' da toccare (i veri pulsanti non funzionano piu' sui numeri normali).
-    Una sola scelta. Ritorna gli id dei messaggi; i voti arrivano a hal.py via webhook."""
+    """WhatsApp poll = tappable 'buttons' (real buttons no longer work on regular numbers).
+    Single choice. Returns the message ids; votes reach hal.py via webhook."""
     url, key, sess, all_chats = _wa_cfg()
     chats = chats or all_chats
     ids = []
@@ -433,8 +433,8 @@ def whatsapp_poll(question, options, chats=None):
 
 
 def notify(text, jpeg_bytes=None):
-    """Manda l'avviso su tutti i canali configurati (Telegram e/o WhatsApp), in background.
-    Su WhatsApp, se l'invio fallisce, il messaggio resta in coda e viene rispedito."""
+    """Send the alert on all configured channels (Telegram and/or WhatsApp), in the background.
+    On WhatsApp, if sending fails, the message stays queued and is resent."""
     threading.Thread(target=telegram_send, args=(text, jpeg_bytes), daemon=True).start()
     threading.Thread(target=whatsapp_send, args=(text, jpeg_bytes), kwargs={"outbox": True}, daemon=True).start()
 
@@ -446,8 +446,8 @@ def make_detector(score=0.9):
 
 
 class PersonDetector:
-    """Rilevatore di PERSONE (anche di spalle/senza volto): NanoDet-Plus 416 di OpenCV Zoo
-    (COCO, Apache-2.0). Usiamo solo la classe 0 = 'person'. ~0.1 s a frame sul Pi 4."""
+    """PERSON detector (even from behind / without a visible face): NanoDet-Plus 416 from OpenCV Zoo
+    (COCO, Apache-2.0). Only class 0 = 'person' is used. ~0.1 s per frame on the Pi 4."""
     SIZE, STRIDES, REG_MAX = 416, (8, 16, 32, 64), 7
 
     def __init__(self, conf=0.5):
@@ -464,7 +464,7 @@ class PersonDetector:
         self.outnames = self.net.getUnconnectedOutLayersNames()
 
     def detect(self, frame):
-        """Ritorna lista di (x, y, w, h, conf) in coordinate del frame."""
+        """Return a list of (x, y, w, h, conf) in frame coordinates."""
         h, w = frame.shape[:2]
         sc = self.SIZE / max(h, w)
         nw, nh = int(w * sc), int(h * sc)
@@ -475,7 +475,7 @@ class PersonDetector:
         self.net.setInput(cv2.dnn.blobFromImage((img.astype(np.float32) - self.mean) / self.std))
         outs = self.net.forward(self.outnames)
         cls_by_n, box_by_n = {}, {}
-        for o in outs:  # separo per forma: 80 colonne = classi, 32 = box
+        for o in outs:  # split by shape: 80 columns = classes, 32 = box
             o = o.reshape(-1, o.shape[-1])
             (cls_by_n if o.shape[1] == 80 else box_by_n)[o.shape[0]] = o
         boxes, scores = [], []
@@ -508,14 +508,14 @@ class PersonDetector:
 
 
 def detect_best_rot(detector, img, min_size=100, min_conf=0.7, rotations=1):
-    """Rileva il volto nella foto scegliendo il piu' GRANDE che supera le soglie.
-    rotations=1 (default): solo orientamento originale — le foto da telefono sono
-    gia' dritte, e provare 90/180/270 fa "inventare" volti spuri (naso/bocca) nelle
-    immagini capovolte. Aumenta a 4 solo se sai che le foto sono ruotate.
-    Multi-scala + bordo: nei selfie ravvicinati il volto riempie la foto (o e' tagliato
-    ai bordi) e YuNet lo perde; quindi provo anche l'immagine rimpicciolita e con un
-    margine attorno, tenendo il rilevamento piu' sicuro.
-    Ritorna (immagine, face_row, conf) oppure None."""
+    """Detect the face in the photo, picking the LARGEST one that passes the thresholds.
+    rotations=1 (default): original orientation only — phone photos are
+    already upright, and trying 90/180/270 makes spurious faces (nose/mouth) get "invented" in
+    upside-down images. Raise to 4 only if you know the photos are rotated.
+    Multi-scale + border: in close-up selfies the face fills the photo (or is cut off
+    at the edges) and YuNet misses it; so the downscaled image and one with a
+    margin around it are also tried, keeping the most confident detection.
+    Returns (image, face_row, conf) or None."""
     best = None
     for k in range(rotations):
         base = np.ascontiguousarray(np.rot90(img, k)) if k else img
@@ -561,8 +561,8 @@ def embed(recognizer, frame, face_row):
 
 
 def load_db(path=DB_PATH):
-    """nome -> list[np.ndarray (1x128) float32]. Accetta anche il formato portabile
-    (liste di float), cosi' il DB passa tra PC e Pi senza dipendere dalla versione di numpy."""
+    """name -> list[np.ndarray (1x128) float32]. Also accepts the portable format
+    (lists of floats), so the DB moves between PC and Pi without depending on the numpy version."""
     if os.path.exists(path):
         with open(path, "rb") as f:
             raw = pickle.load(f)
@@ -577,11 +577,11 @@ def save_db(db, path=DB_PATH):
     tmp = path + ".tmp"
     with open(tmp, "wb") as f:
         pickle.dump(portable, f, protocol=4)
-    os.replace(tmp, path)  # scrittura atomica: niente DB corrotto se manca la corrente
+    os.replace(tmp, path)  # atomic write: no corrupted DB on power loss
 
 
 def best_match(recognizer, feat, db):
-    """Ritorna (nome, score) del miglior match, o (None, best_score)."""
+    """Return (name, score) of the best match, or (None, best_score)."""
     best_name, best_score = None, -1.0
     for name, feats in db.items():
         for ref in feats:
@@ -600,14 +600,14 @@ def largest_face(faces):
     return faces[int(np.argmax(areas))]
 
 
-# ---------------- comandi ----------------
+# ---------------- commands ----------------
 
 def cmd_enroll(args):
     detector, recognizer = make_detector(), make_recognizer()
     db = load_db()
     cap = open_camera(resolve_source(args))
 
-    # Finestra GUI se disponibile e non forzata la cattura automatica
+    # GUI window if available and automatic capture is not forced
     gui = False
     if not getattr(args, "auto", False):
         try:
@@ -666,8 +666,8 @@ def cmd_enroll(args):
         cv2.destroyAllWindows()
     except Exception:
         pass
-    # Anti-intruso: se la persona ha gia' campioni, tengo solo i nuovi che le somigliano
-    # (evita di registrare per sbaglio chi passa nell'inquadratura durante la cattura).
+    # Anti-intruder: if the person already has samples, keep only new ones that resemble them
+    # (avoids accidentally enrolling someone who walks through the frame during capture).
     if shots and db.get(args.name):
         ref = db[args.name]
         kept = []
@@ -714,7 +714,7 @@ def cmd_enroll_folder(args):
     if not feats:
         print("[enroll-folder] nessun volto valido: niente salvato.")
         return
-    # Filtro coerenza: scarta i volti poco simili agli altri (persona diversa / sfondo)
+    # Consistency filter: discard faces too dissimilar from the others (different person / background)
     if len(feats) >= 3:
         keep = []
         for i, (ni, fi) in enumerate(feats):
@@ -734,8 +734,8 @@ def cmd_enroll_folder(args):
 
 
 def detect_motion(frame, state, min_area):
-    """Rilevatore di movimento economico: confronto con uno sfondo adattivo.
-    'state' e' un dict con chiave 'bg'. Ritorna (c_e_movimento, area_px)."""
+    """Cheap motion detector: comparison against an adaptive background.
+    'state' is a dict with key 'bg'. Returns (has_motion, area_px)."""
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     gray = cv2.GaussianBlur(gray, (21, 21), 0)
     if state.get("bg") is None:
@@ -751,17 +751,17 @@ def detect_motion(frame, state, min_area):
 
 
 class TamperDetector:
-    """Camera coperta, girata, sfocata o abbagliata. Ogni 2 s confronta i BORDI dell'immagine (160x90)
-    con un'inquadratura di riferimento che si aggiorna piano (luci, giorno/notte non contano).
-    Misure (calibrate su immagini vere): normale = somiglianza 0.9+, girata 10% = ~0, coperta = contrasto ~0,
-    sfocata = bordi < 30% del normale. Avvisa se dura CCTV_TAMPER_SECS (60 s) senza persone davanti."""
+    """Camera covered, turned, blurred or dazzled. Every 2 s compares the image EDGES (160x90)
+    with a reference frame that updates slowly (lighting, day/night do not matter).
+    Measurements (calibrated on real images): normal = similarity 0.9+, turned 10% = ~0, covered = contrast ~0,
+    blurred = edges < 30% of normal. Alerts if it lasts CCTV_TAMPER_SECS (60 s) with nobody in front."""
     REF = os.path.join(STATE_DIR, "tamper_ref.npy")
 
     def __init__(self):
         self.secs = cfg("TAMPER_SECS", 60.0)
         self.ref = np.load(self.REF) if os.path.exists(self.REF) else None
         self.mask = np.ones((90, 160), np.float32)
-        self.mask[:6, :] = 0       # data/ora sovraimpressa dalla camera
+        self.mask[:6, :] = 0       # date/time overlaid by the camera
         self.mask[78:, :20] = 0    # logo
         self.last = self.last_save = 0.0
         self.bad_since, self.alerted, self.reason, self.sim = None, False, "", 1.0
@@ -772,7 +772,7 @@ class TamperDetector:
         return g, mag
 
     def check(self, frame, now, person_recent):
-        """Ritorna None, ('allarme', motivo), ('ok', '') o ('nuovo', '')."""
+        """Return None, ('allarme', reason), ('ok', '') or ('nuovo', '')."""
         if now - self.last < 2.0:
             return None
         self.last = now
@@ -799,7 +799,7 @@ class TamperDetector:
                 return ("ok", "")
             return None
         if person_recent and not self.alerted:
-            self.bad_since = None  # qualcuno davanti all'obiettivo: normale
+            self.bad_since = None  # someone in front of the lens: normal
             return None
         if self.bad_since is None:
             self.bad_since, self.reason = now, reason
@@ -807,15 +807,15 @@ class TamperDetector:
             self.alerted = True
             return ("allarme", self.reason)
         if self.alerted and now - self.bad_since >= 900 and reason == "spostata o girata":
-            self.ref, self.alerted, self.bad_since = mag, False, None  # nuova inquadratura stabile
+            self.ref, self.alerted, self.bad_since = mag, False, None  # new stable framing
             np.save(self.REF, self.ref)
             return ("nuovo", "")
         return None
 
 
 def box_moving(mstate, box, min_frac=0.03):
-    """True se dentro il riquadro (x,y,w,h) c'e' movimento: scarta 'persone' finte e ferme
-    (cappotto appeso, poster) che il rilevatore potrebbe vedere."""
+    """True if there is motion inside the box (x,y,w,h): discards fake, static 'people'
+    (hanging coat, poster) that the detector might see."""
     m = mstate.get("mask")
     if m is None:
         return True
@@ -825,8 +825,8 @@ def box_moving(mstate, box, min_frac=0.03):
 
 
 class EventManager:
-    """Salva gli eventi (foto, volti, video) in events/AAAA-MM-GG/ e manda gli avvisi
-    in background, cosi' il riconoscimento non si blocca mai."""
+    """Save the events (photos, faces, video) in events/YYYY-MM-DD/ and send the alerts
+    in the background, so recognition never blocks."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -870,7 +870,7 @@ class EventManager:
                 ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
                 threading.Thread(target=telegram_send, args=(text, jpg.tobytes()), daemon=True).start()
                 self._add_ids(eid, whatsapp_send(text, jpg.tobytes(), outbox=True))
-                if poll:  # "Chi e'?" con i nomi da toccare (le risposte le gestisce hal.py)
+                if poll:  # "Chi e'?" with tappable names (answers are handled by hal.py)
                     self._add_ids(eid, [], poll=whatsapp_poll(poll[0], poll[1]))
             if clip:
                 out = make_clip(max(t_from - 5, now - 40), now + 12, base + ".mp4")
@@ -885,7 +885,7 @@ class EventManager:
 
 
 def process_queue(frame, db):
-    """Richieste dal bot WhatsApp (hal.py). Il DB lo scrive SOLO questo processo."""
+    """Requests from the WhatsApp bot (hal.py). ONLY this process writes the DB."""
     try:
         names = sorted(os.listdir(QUEUE_DIR))
     except FileNotFoundError:
@@ -904,7 +904,7 @@ def process_queue(frame, db):
                 req = read_json(p)
                 name = req["name"]
                 feats = np.load(req["npy"]).astype(np.float32).reshape(-1, 128)
-                save_db(db, bk)  # per il comando 'annulla'
+                save_db(db, bk)  # for the 'annulla' command
                 db.setdefault(name, []).extend([feats[i:i + 1] for i in range(len(feats))])
                 save_db(db)
                 write_json(p[:-5] + ".done", {"ok": True, "added": int(len(feats)), "total": len(db[name])})
@@ -950,8 +950,8 @@ def cmd_watch(args):
     stream = is_stream(src)
     cap = open_camera(src)
 
-    # Allarme con DEBOUNCE: mai su un singolo frame. Scatta solo se un volto resta
-    # SCONOSCIUTO per alert_secs di fila E nessuna persona nota compare nella finestra.
+    # Alarm with DEBOUNCE: never on a single frame. Fires only if a face stays
+    # SCONOSCIUTO for alert_secs in a row AND no known person appears in the window.
     alert_secs = getattr(args, "alert_secs", 4.0)
     alert_cooldown = getattr(args, "alert_cooldown", 120.0)
     unknown_since, last_unknown_seen, last_known_seen, last_alert = None, -1e9, -1e9, -1e9
@@ -964,11 +964,11 @@ def cmd_watch(args):
           f"{('ATTIVI -> ' + str(len(_c)) + ' chat') if wa_on else 'no'} | eventi in events/"
           f" | debounce {alert_secs:.0f}s, pausa {alert_cooldown:.0f}s | rilevatore persone: "
           f"{'SI' if pdet else 'no'} | notte {cfg('NIGHT', '23-6')}", flush=True)
-    # Messaggio di avvio solo dopo un vero fermo (riavvio Pi/corrente), non ad ogni aggiornamento
+    # Startup message only after a real outage (Pi reboot/power loss), not on every update
     if (tg_on or wa_on) and time.time() - float(prev_status.get("t", 0) or 0) > 600:
         notify("✅ HAL 9000: sorveglianza attiva. Scrivete /aiuto per i comandi.")
 
-    # Finestra GUI se disponibile; altrimenti modalita' TESTO (OpenCV headless, come sul Pi).
+    # GUI window if available; otherwise TEXT mode (OpenCV headless, as on the Pi).
     use_window = not getattr(args, "no_window", False)
     if use_window:
         try:
@@ -979,25 +979,25 @@ def cmd_watch(args):
     if not use_window:
         os.makedirs(snapdir, exist_ok=True)
 
-    # Gate di movimento: il riconoscimento (pesante) parte solo quando c'e' movimento.
+    # Motion gate: (heavy) recognition runs only when there is motion.
     motion_on = getattr(args, "motion", False)
     min_area = getattr(args, "motion_area", 3000)
     cooldown = getattr(args, "cooldown", 3.0)
     mstate = {"bg": None}
     last_motion = -1e9
 
-    # Auto-apprendimento: aggiunge campioni SOLO ad alta confidenza (anti-deriva)
+    # Self-learning: adds samples ONLY at high confidence (anti-drift)
     learn_on = getattr(args, "learn", False)
     learn_min = getattr(args, "learn_min", 0.50)
     learn_cap = getattr(args, "learn_cap", 50)
     learn_interval = getattr(args, "learn_interval", 15.0)
     last_learn = -1e9
 
-    # Persone, diario, notte/armato
-    seen_last = dict(prev_status.get("last_seen") or {})   # nome -> ultima volta visto
-    info_last = {}                                          # nome -> ultimo avviso informativo
+    # People, diary, night/armed
+    seen_last = dict(prev_status.get("last_seen") or {})   # name -> last time seen
+    info_last = {}                                          # name -> last informational alert
     person_last = float(prev_status.get("last_person", -1e9) or -1e9)
-    nf_since, nf_last, nf_logged, nf_frame = None, -1e9, False, None  # persona SENZA volto (di spalle)
+    nf_since, nf_last, nf_logged, nf_frame = None, -1e9, False, None  # person WITHOUT a face (from behind)
     last_pdet, last_presence_log = 0.0, -1e9
     mode, mode_t = get_mode(), 0.0
     last_status = last_queue = 0.0
@@ -1029,7 +1029,7 @@ def cmd_watch(args):
                     if now - last_status >= 10:
                         last_status = now
                         write_status(now, False)
-                    continue  # lo StreamReader si sta riconnettendo da solo
+                    continue  # the StreamReader is reconnecting by itself
                 break
             frames += 1
             if now - t_fps >= 10:
@@ -1040,9 +1040,9 @@ def cmd_watch(args):
             night = is_night(now)
             if now - last_queue >= 1.0:
                 last_queue = now
-                process_queue(frame, db)  # frame ancora "pulito" (senza riquadri)
+                process_queue(frame, db)  # frame still "clean" (no boxes drawn)
 
-            # --- gate di movimento (economico) ---
+            # --- motion gate (cheap) ---
             if motion_on:
                 moving, _ = detect_motion(frame, mstate, min_area)
                 if moving:
@@ -1051,7 +1051,7 @@ def cmd_watch(args):
             else:
                 active = True
 
-            # --- riconoscimento volti + persone SOLO quando "attivo" ---
+            # --- face + person recognition ONLY when "active" ---
             results, persons = [], []
             if active:
                 if pdet is not None and (now - last_pdet) >= 0.4:
@@ -1070,7 +1070,7 @@ def cmd_watch(args):
                             unknown_feats.append(feat.copy())
                             last_feat_t = now
                     results.append((name, score))
-                    # auto-apprendimento sicuro: solo match molto sicuri, a intervalli, con tetto
+                    # safe self-learning: only very confident matches, at intervals, with a cap
                     if (learn_on and name and score >= learn_min
                             and (now - last_learn) >= learn_interval
                             and len(db.get(name, [])) < learn_cap):
@@ -1088,7 +1088,7 @@ def cmd_watch(args):
                 if results or persons:
                     person_last = now
 
-                # --- persone note: diario + avviso informativo di notte / in modalita' fuori casa ---
+                # --- known people: diary + informational alert at night / in away mode ---
                 for n, s in results:
                     if not n:
                         continue
@@ -1102,7 +1102,7 @@ def cmd_watch(args):
                             events.event("noto", txt, frame.copy(), now, send=True, clip=False)
                     seen_last[n] = now
 
-                # --- debounce allarme sconosciuto ---
+                # --- unknown-person alarm debounce ---
                 if any(n for n, _ in results):
                     last_known_seen = now
                     unknown_since, unknown_feats = None, []
@@ -1114,7 +1114,7 @@ def cmd_watch(args):
                     if s_max >= alert_score or alert_frame is None:
                         alert_frame, alert_score = frame.copy(), s_max
 
-                # --- persona SENZA volto (di spalle, cappuccio, buio) ---
+                # --- person WITHOUT a face (from behind, hood, dark) ---
                 if results:
                     nf_since = None
                 elif persons:
@@ -1141,7 +1141,7 @@ def cmd_watch(args):
                 else:
                     events.event("persona", "", nf_frame, nf_since, send=False, clip=False)
 
-            # --- camera coperta / girata / sfocata / abbagliata ---
+            # --- camera covered / turned / blurred / dazzled ---
             tev = tamper.check(frame, now, (now - person_last) < 15)
             if tev:
                 kind, why = tev
@@ -1159,13 +1159,13 @@ def cmd_watch(args):
                     notify("ℹ️ L'inquadratura della camera è diversa da 15 minuti: la prendo come nuova normalità. "
                            "Se qualcuno l'ha spostata, rimettetela com'era.")
 
-            # presenza ogni 10 min (serve al controllo "nessun movimento per molte ore")
+            # "presenza" every 10 min (needed for the "no motion for many hours" check)
             if now - person_last < 1.0 and now - last_presence_log >= 600:
                 last_presence_log = now
                 diary_log("presenza", who=", ".join(sorted({n for n, _ in results if n})) or "persona")
 
             if unknown_since is not None and (now - last_unknown_seen) > 2.0:
-                unknown_since, alert_frame, unknown_feats = None, None, []  # lo sconosciuto e' sparito: azzera
+                unknown_since, alert_frame, unknown_feats = None, None, []  # the unknown person is gone: reset
             if (unknown_since is not None and (now - unknown_since) >= alert_secs
                     and (now - last_known_seen) > alert_secs
                     and (now - last_alert) >= alert_cooldown and alert_frame is not None):
@@ -1175,7 +1175,7 @@ def cmd_watch(args):
                 msg = (f"⚠️ Persona NON riconosciuta alla porta ({time.strftime('%d/%m %H:%M:%S')}). "
                        f"Se la conoscete scrivete /nome e il suo nome (es. /nome Mario)")
                 print(f"!! ALLARME: sconosciuto (score {alert_score:.2f}){'' if send else ' [in pausa]'}", flush=True)
-                poll = None  # (sondaggio "Chi e'?" disattivato: l'utente preferisce i comandi /)
+                poll = None  # ("Chi e'?" poll disabled: the user prefers / commands)
                 events.event("sconosciuto", msg, alert_frame, unknown_since, feats=unknown_feats[:], send=send,
                              clip=True, video_caption=f"🎥 Video dell'allarme delle {time.strftime('%H:%M:%S')}",
                              poll=poll)
@@ -1260,7 +1260,7 @@ def cmd_selftest(args):
 
 
 def cmd_person_test(args):
-    """Prova il rilevatore di persone su immagini: stampa e salva *_persone.jpg accanto."""
+    """Try the person detector on images: print and save *_persone.jpg alongside."""
     pdet = PersonDetector(args.conf)
     for p in args.images:
         img = cv2.imread(p)
@@ -1274,14 +1274,14 @@ def cmd_person_test(args):
 
 
 def cmd_clip(args):
-    """Crea un video degli ultimi N secondi dalla registrazione (prova di make_clip)."""
+    """Create a video of the last N seconds from the recording (make_clip test)."""
     now = time.time()
     out = make_clip(now - args.secs, now, args.out)
     print("video:", out)
 
 
 def cmd_notify_test(args):
-    """Invia un avviso di prova (con l'ultima istantanea live, se c'e') su tutti i canali configurati."""
+    """Send a test alert (with the latest live snapshot, if any) on all configured channels."""
     snap = os.path.join(BASE, "live", "live.jpg")
     jpeg = open(snap, "rb").read() if os.path.exists(snap) else None
     text = args.text or f"🔔 Prova avviso CCTV ({time.strftime('%d/%m %H:%M:%S')})"
@@ -1290,47 +1290,47 @@ def cmd_notify_test(args):
 
 
 def main():
-    p = argparse.ArgumentParser(description="CCTV-AI prototipo riconoscimento volti")
+    p = argparse.ArgumentParser(description="CCTV-AI face recognition prototype")
     sub = p.add_subparsers(dest="cmd", required=True)
-    tp = sub.add_parser("notify-test", help="invia un avviso di prova su Telegram/WhatsApp")
+    tp = sub.add_parser("notify-test", help="send a test alert on Telegram/WhatsApp")
     tp.add_argument("--text", default=None)
-    pp = sub.add_parser("person-test", help="prova il rilevatore di persone su delle immagini")
+    pp = sub.add_parser("person-test", help="try the person detector on some images")
     pp.add_argument("images", nargs="+")
     pp.add_argument("--conf", type=float, default=0.5)
-    cp = sub.add_parser("clip", help="crea un video degli ultimi N secondi dalla registrazione")
+    cp = sub.add_parser("clip", help="create a video of the last N seconds from the recording")
     cp.add_argument("--secs", type=float, default=20)
     cp.add_argument("--out", default="/tmp/clip.mp4")
     for name in ("enroll", "enroll-folder", "watch", "list", "selftest"):
         sp = sub.add_parser(name)
-        sp.add_argument("--index", type=int, default=0, help="indice webcam (default 0)")
+        sp.add_argument("--index", type=int, default=0, help="webcam index (default 0)")
         sp.add_argument("--source", default=None,
-                        help="sorgente video: URL rtsp://... o indice webcam (default: env CCTV_SOURCE, poi --index)")
+                        help="video source: rtsp://... URL or webcam index (default: env CCTV_SOURCE, then --index)")
         if name == "enroll":
-            sp.add_argument("--name", required=True, help="nome della persona")
-            sp.add_argument("--shots", type=int, default=6, help="numero di scatti (modalita' finestra)")
-            sp.add_argument("--auto", action="store_true", help="cattura automatica senza finestra (headless)")
-            sp.add_argument("--seconds", type=int, default=10, help="durata cattura automatica (s)")
-            sp.add_argument("--min-size", type=int, default=100, help="lato minimo del volto in px")
+            sp.add_argument("--name", required=True, help="name of the person")
+            sp.add_argument("--shots", type=int, default=6, help="number of shots (window mode)")
+            sp.add_argument("--auto", action="store_true", help="automatic capture without a window (headless)")
+            sp.add_argument("--seconds", type=int, default=10, help="automatic capture duration (s)")
+            sp.add_argument("--min-size", type=int, default=100, help="minimum face side in px")
         if name == "enroll-folder":
-            sp.add_argument("--name", required=True, help="nome della persona")
-            sp.add_argument("--folder", required=True, help="cartella con le foto")
-            sp.add_argument("--min-size", type=int, default=100, help="lato minimo del volto in px")
-            sp.add_argument("--min-conf", type=float, default=0.7, help="confidenza minima rilevamento")
+            sp.add_argument("--name", required=True, help="name of the person")
+            sp.add_argument("--folder", required=True, help="folder with the photos")
+            sp.add_argument("--min-size", type=int, default=100, help="minimum face side in px")
+            sp.add_argument("--min-conf", type=float, default=0.7, help="minimum detection confidence")
         if name == "watch":
-            sp.add_argument("--no-window", action="store_true", help="modalita' testo senza finestra (OpenCV headless)")
-            sp.add_argument("--seconds", type=int, default=0, help="stop automatico dopo N secondi (0=infinito)")
-            sp.add_argument("--motion", action="store_true", help="attiva il riconoscimento solo quando c'e' movimento")
-            sp.add_argument("--motion-area", type=int, default=3000, help="pixel minimi di movimento per attivarsi")
-            sp.add_argument("--cooldown", type=float, default=3.0, help="secondi di riconoscimento dopo l'ultimo movimento")
-            sp.add_argument("--learn", action="store_true", help="auto-apprendimento: salva campioni ad alta confidenza")
-            sp.add_argument("--learn-min", type=float, default=0.50, help="soglia ALTA per auto-apprendere (anti-deriva)")
-            sp.add_argument("--learn-cap", type=int, default=50, help="tetto massimo di campioni per persona")
-            sp.add_argument("--learn-interval", type=float, default=15.0, help="secondi minimi tra due apprendimenti")
+            sp.add_argument("--no-window", action="store_true", help="text mode without a window (OpenCV headless)")
+            sp.add_argument("--seconds", type=int, default=0, help="auto-stop after N seconds (0=infinite)")
+            sp.add_argument("--motion", action="store_true", help="run recognition only when there is motion")
+            sp.add_argument("--motion-area", type=int, default=3000, help="minimum motion pixels to trigger")
+            sp.add_argument("--cooldown", type=float, default=3.0, help="seconds of recognition after the last motion")
+            sp.add_argument("--learn", action="store_true", help="self-learning: save high-confidence samples")
+            sp.add_argument("--learn-min", type=float, default=0.50, help="HIGH threshold for self-learning (anti-drift)")
+            sp.add_argument("--learn-cap", type=int, default=50, help="maximum number of samples per person")
+            sp.add_argument("--learn-interval", type=float, default=15.0, help="minimum seconds between two learning steps")
             sp.add_argument("--alert-secs", type=float, default=4.0,
-                            help="secondi di SCONOSCIUTO continuo prima dell'allarme (debounce)")
+                            help="seconds of continuous SCONOSCIUTO before the alarm (debounce)")
             sp.add_argument("--alert-cooldown", type=float, default=120.0,
-                            help="pausa minima tra due allarmi (s)")
-            sp.add_argument("--no-person", action="store_true", help="disattiva il rilevatore di persone (NanoDet)")
+                            help="minimum pause between two alarms (s)")
+            sp.add_argument("--no-person", action="store_true", help="disable the person detector (NanoDet)")
     args = p.parse_args()
     {"enroll": cmd_enroll, "enroll-folder": cmd_enroll_folder, "watch": cmd_watch,
      "list": cmd_list, "selftest": cmd_selftest, "notify-test": cmd_notify_test,
