@@ -768,6 +768,7 @@ class TamperDetector:
         self.mask[78:, :20] = 0    # logo
         self.last = self.last_save = 0.0
         self.bad_since, self.alerted, self.reason, self.sim = None, False, "", 1.0
+        self.change = None  # last measure_change() result, for the alert text
 
     def _feat(self, frame):
         g = cv2.cvtColor(cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -778,6 +779,46 @@ class TamperDetector:
         self.good, self.good_t = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA), now
         if save:
             cv2.imwrite(self.REF_IMG, self.good, [cv2.IMWRITE_JPEG_QUALITY, 85])
+
+    def measure_change(self, frame):
+        """How much the view moved compared to the last good one (ORB features + partial affine).
+        Returns None if it cannot tell (too few matches = view very different), otherwise a dict.
+        Calibrated on real frames: a 45 s camera reboot that re-framed slightly = 5.7% shift, 88% overlap;
+        a simulated 25% pan = 75% overlap, 40% pan = 60%."""
+        import math
+        if self.good is None:
+            return None
+        W, H = 640, 360
+        mask = np.full((H, W), 255, np.uint8)
+        mask[:30, :] = 0       # timestamp
+        mask[320:, :120] = 0   # logo
+        orb = cv2.ORB_create(1500)
+        ga = cv2.cvtColor(self.good, cv2.COLOR_BGR2GRAY)
+        gb = cv2.cvtColor(cv2.resize(frame, (W, H), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        ka, da = orb.detectAndCompute(ga, mask)
+        kb, db = orb.detectAndCompute(gb, mask)
+        if da is None or db is None:
+            return None
+        m = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(da, db)
+        if len(m) < 15:
+            return None
+        pa = np.float32([ka[x.queryIdx].pt for x in m])
+        pb = np.float32([kb[x.trainIdx].pt for x in m])
+        M, inl = cv2.estimateAffinePartial2D(pa, pb, method=cv2.RANSAC, ransacReprojThreshold=4)
+        if M is None or int(inl.sum()) < 15 or inl.mean() < 0.3:
+            return None
+        scale = math.hypot(M[0, 0], M[1, 0])
+        rot = math.degrees(math.atan2(M[1, 0], M[0, 0]))
+        c = cv2.transform(np.float32([[[W / 2, H / 2]]]), M)[0, 0]
+        shift = math.hypot(c[0] - W / 2, c[1] - H / 2) / W * 100
+        poly = cv2.transform(np.float32([[0, 0], [W, 0], [W, H], [0, H]]).reshape(-1, 1, 2), M).reshape(-1, 2)
+        canvas = np.zeros((H, W), np.uint8)
+        cv2.fillPoly(canvas, [np.int32(poly)], 1)
+        overlap = float(canvas.mean()) * 100
+        lim = cfg("TAMPER_SHIFT", 25.0)  # % of the frame width
+        minor = shift <= lim and overlap >= 100 - lim - 5 and abs(rot) <= 15 and 0.75 <= scale <= 1.33
+        return {"shift": round(shift, 1), "overlap": round(overlap), "rot": round(rot, 1),
+                "scale": round(scale, 2), "inliers": int(inl.sum()), "minor": minor}
 
     def compare_image(self, frame, now):
         """Side-by-side 'BEFORE | NOW' image (labels in Italian, for the family), or the frame alone."""
@@ -794,7 +835,8 @@ class TamperDetector:
         return np.hstack([tiles[0], np.full((360, 8, 3), 255, np.uint8), tiles[1]])
 
     def check(self, frame, now, person_recent):
-        """Return None, ('allarme', reason), ('ok', '') or ('nuovo', '')."""
+        """Return None, ('allarme', reason), ('lieve', details), ('ok', '') or ('nuovo', '').
+        'lieve' = the view only shifted/zoomed a little (door still in frame): accepted silently, no message."""
         if now - self.last < 2.0:
             return None
         self.last = now
@@ -829,6 +871,14 @@ class TamperDetector:
         if self.bad_since is None:
             self.bad_since, self.reason = now, reason
         if not self.alerted and now - self.bad_since >= self.secs:
+            self.change = None
+            if self.reason == "spostata o girata":
+                self.change = ch = self.measure_change(frame)
+                if ch and ch["minor"]:  # small shift/zoom: the door is still in view, accept it silently
+                    self.ref, self.bad_since = mag, None
+                    np.save(self.REF, self.ref)
+                    self._keep_good(frame, now, save=True)
+                    return ("lieve", f"spostamento {ch['shift']}%, ancora visibile {ch['overlap']}%")
             self.alerted = True
             return ("allarme", self.reason)
         if self.alerted and now - self.bad_since >= 900 and reason == "spostata o girata":
@@ -1179,9 +1229,12 @@ def cmd_watch(args):
             tev = tamper.check(frame, now, (now - person_last) < 15)
             if tev:
                 kind, why = tev
-                diary_log("camera_" + kind, motivo=why, sim=round(tamper.sim, 2))
-                if kind == "allarme":
-                    print(f"!! ALLARME: camera {why} (somiglianza {tamper.sim:.2f})", flush=True)
+                diary_log("camera_" + kind, motivo=why, sim=round(tamper.sim, 2),
+                          **({"misura": tamper.change} if kind in ("lieve", "allarme") and tamper.change else {}))
+                if kind == "lieve":
+                    print(f".. inquadratura leggermente cambiata ({why}): accettata senza avviso", flush=True)
+                elif kind == "allarme":
+                    print(f"!! ALLARME: camera {why} (somiglianza {tamper.sim:.2f}, misura {tamper.change})", flush=True)
                     after_outage = (last_outage is not None and why == "spostata o girata"
                                     and 0 <= tamper.bad_since - last_outage[1] < 120)
                     if after_outage:

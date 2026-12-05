@@ -34,7 +34,7 @@ An IP camera (e.g. TP-Link Tapo C210) watches the front door. A Raspberry Pi 4 r
   | `/persone` · `/aiuto` | who it knows · list of commands |
 
 - **Diary and wellness**: a summary every evening at 21:00. A gentle alert is sent if nobody passes in front of the camera for many daytime hours (designed for an elderly parent living alone). At night, an informational message is sent when a family member is at the door.
-- **Camera tampering**: if the view stays covered, glared, blurred or turned for more than a minute (with nobody in front of it), an alert with a photo is sent. If the camera was moved on purpose, it accepts the new view after 15 minutes.
+- **Camera tampering**: if the view stays covered, glared, blurred or turned for more than a minute (with nobody in front of it), an alert is sent with a "before | now" photo. Small shifts or zooms (the view moved by up to 25% of the frame, e.g. after the camera reboots) are measured with ORB feature matching and accepted silently. If the camera was moved on purpose, it accepts the new view after 15 minutes.
 - **No lost alerts**: if the internet or WhatsApp is down, alerts are queued and sent as soon as possible, with the original time (dropped after 24 hours).
 - **Watchdog** every 5 minutes: checks the program, camera, WhatsApp, recording and bot, and sends an email (Gmail) if something stops.
   - If the router changes the camera's IP address, it finds the camera again by its MAC address and updates the configuration on its own.
