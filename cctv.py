@@ -756,10 +756,13 @@ class TamperDetector:
     Measurements (calibrated on real images): normal = similarity 0.9+, turned 10% = ~0, covered = contrast ~0,
     blurred = edges < 30% of normal. Alerts if it lasts CCTV_TAMPER_SECS (60 s) with nobody in front."""
     REF = os.path.join(STATE_DIR, "tamper_ref.npy")
+    REF_IMG = os.path.join(STATE_DIR, "tamper_ref.jpg")  # last known-good view, for the "before | now" photo
 
     def __init__(self):
         self.secs = cfg("TAMPER_SECS", 60.0)
         self.ref = np.load(self.REF) if os.path.exists(self.REF) else None
+        self.good = cv2.imread(self.REF_IMG) if os.path.exists(self.REF_IMG) else None
+        self.good_t = os.path.getmtime(self.REF_IMG) if self.good is not None else 0.0
         self.mask = np.ones((90, 160), np.float32)
         self.mask[:6, :] = 0       # date/time overlaid by the camera
         self.mask[78:, :20] = 0    # logo
@@ -770,6 +773,25 @@ class TamperDetector:
         g = cv2.cvtColor(cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
         mag = cv2.magnitude(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)) * self.mask
         return g, mag
+
+    def _keep_good(self, frame, now, save=False):
+        self.good, self.good_t = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA), now
+        if save:
+            cv2.imwrite(self.REF_IMG, self.good, [cv2.IMWRITE_JPEG_QUALITY, 85])
+
+    def compare_image(self, frame, now):
+        """Side-by-side 'BEFORE | NOW' image (labels in Italian, for the family), or the frame alone."""
+        cur = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
+        if self.good is None:
+            return frame
+        tiles = []
+        for img, label in ((self.good, "PRIMA " + time.strftime("%d/%m %H:%M", time.localtime(self.good_t))),
+                           (cur, "ORA " + time.strftime("%d/%m %H:%M", time.localtime(now)))):
+            img = img.copy()
+            cv2.rectangle(img, (0, 300), (640, 360), (0, 0, 0), -1)
+            cv2.putText(img, label, (12, 343), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 255), 3)
+            tiles.append(img)
+        return np.hstack([tiles[0], np.full((360, 8, 3), 255, np.uint8), tiles[1]])
 
     def check(self, frame, now, person_recent):
         """Return None, ('allarme', reason), ('ok', '') or ('nuovo', '')."""
@@ -790,7 +812,10 @@ class TamperDetector:
         if not reason:
             if self.sim > 0.8:
                 cv2.accumulateWeighted(mag, self.ref, 0.01)
-                if now - self.last_save > 600:
+                save = now - self.last_save > 600
+                if now - self.good_t > 60 or save:
+                    self._keep_good(frame, now, save)
+                if save:
                     self.last_save = now
                     np.save(self.REF, self.ref)
             self.bad_since = None
@@ -809,8 +834,12 @@ class TamperDetector:
         if self.alerted and now - self.bad_since >= 900 and reason == "spostata o girata":
             self.ref, self.alerted, self.bad_since = mag, False, None  # new stable framing
             np.save(self.REF, self.ref)
-            return ("nuovo", "")
+            return ("nuovo", "")  # the caller sends compare_image() and then calls accept_view()
         return None
+
+    def accept_view(self, frame, now):
+        """After 'nuovo': the current view becomes the known-good one."""
+        self._keep_good(frame, now, save=True)
 
 
 def box_moving(mstate, box, min_frac=0.03):
@@ -1020,17 +1049,22 @@ def cmd_watch(args):
     t_start = time.time()
     last_print = last_snap = 0.0
     prev_active = None
+    down_since, last_outage = None, None  # camera stream outages (start, end)
     try:
         while True:
             ok, frame = cap.read()
             now = time.time()
             if not ok:
                 if stream:
+                    if down_since is None:
+                        down_since = now
                     if now - last_status >= 10:
                         last_status = now
                         write_status(now, False)
                     continue  # the StreamReader is reconnecting by itself
                 break
+            if down_since is not None:  # stream back: remember the outage (the tamper alert mentions it)
+                last_outage, down_since = (down_since, now), None
             frames += 1
             if now - t_fps >= 10:
                 fps, frames, t_fps = frames / (now - t_fps), 0, now
@@ -1148,16 +1182,31 @@ def cmd_watch(args):
                 diary_log("camera_" + kind, motivo=why, sim=round(tamper.sim, 2))
                 if kind == "allarme":
                     print(f"!! ALLARME: camera {why} (somiglianza {tamper.sim:.2f})", flush=True)
-                    events.event("manomissione", f"📷⚠️ La camera sembra *{why}* da più di {tamper.secs:.0f} secondi "
-                                 f"({time.strftime('%d/%m %H:%M')}). Controllate! Qui sotto cosa vede ora; "
-                                 f"tra poco il video del momento in cui è successo.",
-                                 frame.copy(), tamper.bad_since - 20, send=not paused, clip=True,
-                                 video_caption="🎥 Video di quando la camera è stata coperta/spostata")
+                    after_outage = (last_outage is not None and why == "spostata o girata"
+                                    and 0 <= tamper.bad_since - last_outage[1] < 120)
+                    if after_outage:
+                        o0, o1 = last_outage
+                        txt = (f"📷⚠️ La camera si è scollegata per {o1 - o0:.0f} secondi "
+                               f"({time.strftime('%H:%M', time.localtime(o0))}) e da quando è tornata inquadra in modo "
+                               f"*diverso*. Forse si è riavviata o qualcuno l'ha mossa dall'app Tapo.\n"
+                               f"A sinistra com'era prima, a destra come vede ora: controllate che inquadri "
+                               f"ancora bene la porta.")
+                    else:
+                        txt = (f"📷⚠️ La camera sembra *{why}* da più di {tamper.secs:.0f} secondi "
+                               f"({time.strftime('%d/%m %H:%M')}). A sinistra com'era prima, a destra come vede ora. "
+                               f"Controllate! Tra poco il video del momento in cui è successo.")
+                    events.event("manomissione", txt, tamper.compare_image(frame, now), tamper.bad_since - 20,
+                                 send=not paused, clip=True,
+                                 video_caption="🎥 Video di quando la camera è cambiata")
                 elif kind == "ok" and not paused:
                     notify("📷✅ L'inquadratura della camera è tornata normale.")
-                elif kind == "nuovo" and not paused:
-                    notify("ℹ️ L'inquadratura della camera è diversa da 15 minuti: la prendo come nuova normalità. "
-                           "Se qualcuno l'ha spostata, rimettetela com'era.")
+                elif kind == "nuovo":
+                    if not paused:
+                        ok_jpg, buf = cv2.imencode(".jpg", tamper.compare_image(frame, now))
+                        notify("ℹ️ L'inquadratura della camera è diversa da 15 minuti: la prendo come nuova normalità "
+                               "(a sinistra com'era, a destra com'è ora). Se qualcuno l'ha spostata per sbaglio, "
+                               "rimettetela com'era.", buf.tobytes() if ok_jpg else None)
+                    tamper.accept_view(frame, now)
 
             # "presenza" every 10 min (needed for the "no motion for many hours" check)
             if now - person_last < 1.0 and now - last_presence_log >= 600:
