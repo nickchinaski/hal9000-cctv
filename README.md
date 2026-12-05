@@ -33,7 +33,7 @@ An IP camera (e.g. TP-Link Tapo C210) watches the front door. A Raspberry Pi 4 r
   | `/annulla` | undo the last face enrollment |
   | `/persone` · `/aiuto` | who it knows · list of commands |
 
-- **Diary and wellness**: a summary every evening at 21:00. A gentle alert is sent if nobody passes in front of the camera for many daytime hours (designed for an elderly parent living alone). At night, an informational message is sent when a family member is at the door.
+- **Diary and wellness**: at 21:00, if the watched person (e.g. grandma) went out and was not seen coming back, the group gets a message with the photos of who went out; otherwise nothing is sent. The day's diary is available on request (`oggi`). A gentle alert is sent if nobody passes in front of the camera for many daytime hours (designed for an elderly parent living alone). At night, an informational message is sent when a family member is at the door.
 - **Camera tampering**: if the view stays covered, glared, blurred or turned for more than a minute (with nobody in front of it), an alert is sent with a "before | now" photo. Small shifts or zooms (the view moved by up to 25% of the frame, e.g. after the camera reboots) are measured with ORB feature matching and accepted silently. If the camera was moved on purpose, it accepts the new view after 15 minutes.
 - **No lost alerts**: if the internet or WhatsApp is down, alerts are queued and sent as soon as possible, with the original time (dropped after 24 hours).
 - **Watchdog** every 5 minutes: checks the program, camera, WhatsApp, recording and bot, and sends an email (Gmail) if something stops.
@@ -86,7 +86,7 @@ An IP camera (e.g. TP-Link Tapo C210) watches the front door. A Raspberry Pi 4 r
 | File | Role |
 |---|---|
 | `cctv.py` | `cctv` service: reads the RTSP stream, recognizes faces and people, writes the diary and events, sends alerts and clips. It is the **only** program that writes the face database. |
-| `hal.py` | `hal` service: WhatsApp bot (receives group messages instantly via an OpenWA webhook), evening summary, wellness check, queue of undelivered alerts, disk cleanup. Requests to `cctv.py` go through the `queue/` folder. |
+| `hal.py` | `hal` service: WhatsApp bot (receives group messages instantly via an OpenWA webhook), evening "not back home" check, wellness check, queue of undelivered alerts, disk cleanup. Requests to `cctv.py` go through the `queue/` folder. |
 | `rec.sh` | `cctv-rec` service: ffmpeg records the high-quality stream to `rec/YYYY-MM-DD/HH-MM-SS.mp4`. |
 | `watchdog.py` | `cctv-watchdog` timer: checks (services, camera, WhatsApp, Raspberry Pi health) and emails. |
 | `backup-cctv.ps1` | daily backup to a Windows PC (Task Scheduler). |

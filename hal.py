@@ -3,7 +3,9 @@
 
   - reads the WhatsApp group's messages (OpenWA, on the Pi) and answers commands
     (foto, video, stato, pausa, fuori casa, oggi, "è Mario", ...: write 'aiuto')
-  - end-of-day summary in the evening (CCTV_SUMMARY_HOUR, default 21)
+  - evening check (CCTV_RETURN_HOUR, default 21): warns if CCTV_WATCH_PERSON (default Nonna) went out
+    and has not been seen coming back, with the photos of who went out
+  - optional end-of-day summary (CCTV_SUMMARY_HOUR, off by default; 'oggi' shows it on request)
   - wellbeing: warns if nobody walks in front of the camera for many hours during the day
     (CCTV_INACTIVITY_HOURS, default 10; window CCTV_DAY, default 8-22)
   - cleanup: continuous recordings kept CCTV_REC_DAYS (30) days, events CCTV_EVENT_DAYS (60),
@@ -97,6 +99,66 @@ def summary(day, title):
         out.append("🌙 Di notte: " + lst(notte, 8))
     out.append(f"🕐 Primo passaggio {act[0]['h'][:5]}, ultimo {act[-1]['h'][:5]}")
     return "\n".join(out)
+
+
+def return_report(who, now):
+    """(message, montage jpeg, last-seen time) if `who` was not seen again after someone went out; else (None, None, t)."""
+    import cv2
+    import numpy as np
+    days = [time.strftime("%Y-%m-%d", time.localtime(now - 86400)), time.strftime("%Y-%m-%d", time.localtime(now))]
+    ev = [e for d in days for e in cctv.read_diary(d) if float(e.get("t", 0)) <= now]
+    seen = [float(e["t"]) for e in ev if e.get("ev") == "visto" and e.get("who") == who]
+    if not seen:
+        return None, None, None  # not seen for two days: the inactivity check covers that
+    t0 = seen[-1]
+    exits = []
+    for e in ev:
+        if e.get("ev") == "persona" and float(e["t"]) > t0:
+            if not exits or float(e["t"]) - exits[-1][-1] > 180:  # one exit = events less than 3 min apart
+                exits.append([float(e["t"])])
+            else:
+                exits[-1].append(float(e["t"]))
+    if not exits:
+        return None, None, t0
+
+    def photo(t):
+        d = os.path.join(cctv.EVENTS_DIR, time.strftime("%Y-%m-%d", time.localtime(t)))
+        best = None
+        for f in os.listdir(d) if os.path.isdir(d) else []:
+            if f.endswith("_persona.jpg"):
+                lt = time.localtime(t)
+                try:
+                    ft = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, int(f[:2]), int(f[2:4]), int(f[4:6]), 0, 0, -1))
+                except ValueError:
+                    continue
+                if abs(ft - t) <= 10 and (best is None or abs(ft - t) < best[0]):
+                    best = (abs(ft - t), os.path.join(d, f))
+        return cv2.imread(best[1]) if best else None
+
+    tiles = []
+    for grp in exits[:3]:  # her own exit is most likely among the first ones after she was last seen
+        img = next((p for p in (photo(t) for t in grp) if p is not None), None)
+        if img is not None:
+            img = cv2.resize(img, (640, 360), interpolation=cv2.INTER_AREA)
+            cv2.rectangle(img, (0, 300), (640, 360), (0, 0, 0), -1)
+            cv2.putText(img, "USCITA " + hm(grp[0]), (12, 343), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 255), 3)
+            tiles.append(img)
+    jpg = None
+    if tiles:
+        sep = np.full((360, 8, 3), 255, np.uint8)
+        row = [tiles[0]]
+        for t in tiles[1:]:
+            row += [sep, t]
+        ok, buf = cv2.imencode(".jpg", np.hstack(row), [cv2.IMWRITE_JPEG_QUALITY, 85])
+        jpg = buf.tobytes() if ok else None
+    quando = hm(t0) if time.localtime(t0).tm_yday == time.localtime(now).tm_yday else "ieri alle " + hm(t0)
+    orari = ", ".join(hm(g[0]) for g in exits[:6]) + (" …" if len(exits) > 6 else "")
+    name = ("la " + who) if who.lower() in ("nonna", "mamma", "zia") else who
+    msg = (f"🏠❓ Non ho visto rientrare {name}. L'ultima volta l'ho vista alle {quando}; "
+           f"dopo è uscito qualcuno di spalle ({orari}) e da allora non l'ho più vista.\n"
+           + (f"{'Nelle foto' if len(tiles) > 1 else 'Nella foto'} chi è uscito: se era lei e non è ancora a casa, sentitela. " if jpg else "")
+           + "Se invece è in casa, tutto ok: a volte non passa davanti alla camera.")
+    return msg, jpg, t0
 
 
 # ---------------- disk cleanup ----------------
@@ -523,11 +585,12 @@ class Hal:
         now = time.time()
         lt = time.localtime(now)
         today = time.strftime("%Y-%m-%d", lt)
-        h = cfg("SUMMARY_HOUR", 21)
+        h = cfg("SUMMARY_HOUR", -1)  # off by default: the family prefers the "not back home" check below
         if 0 <= h == lt.tm_hour and self.st.get("summary_day") != today:
             self.st["summary_day"] = today
             self.save()
             self.send_all(summary(today, "di oggi"))
+        self.check_return(now, lt, today)
         self.wellness(now)
         if now - getattr(self, "outbox_t", 0) > 60:
             self.outbox_t = now
@@ -563,6 +626,42 @@ class Hal:
             for x in (p, jpg):
                 if x and os.path.exists(x):
                     os.remove(x)
+
+    def check_return(self, now, lt, today):
+        """Evening check (CCTV_RETURN_HOUR, default 21): has CCTV_WATCH_PERSON (default Nonna) come back home?
+        The camera faces the door from inside: a recognized face = she is facing into the house (came in or
+        walks around inside); a person seen from behind = someone going out. If after her last sighting
+        someone went out and she has not been seen since, the group gets the photos of who went out.
+        Silent otherwise. When she is seen again, a short 'she is back' message follows."""
+        who = cfg("WATCH_PERSON", "Nonna")
+        h = cfg("RETURN_HOUR", 21)
+        if not who or h < 0:
+            return
+        w = self.st.get("return_wait")
+        if w:
+            back = float((read_json(cctv.STATUS_FILE).get("last_seen") or {}).get(who, 0) or 0)
+            if back > w["seen"] + 1:
+                self.st["return_wait"] = None
+                self.save()
+                if not cctv.is_night(back):  # at night cctv.py already says who came in
+                    name = ("La " + who) if who.lower() in ("nonna", "mamma", "zia") else who
+                    self.send_all(f"✅ {name} è a casa: l'ho vista alle {hm(back)}.")
+            elif now - w["t"] > 86400:
+                self.st["return_wait"] = None
+                self.save()
+        if h != lt.tm_hour or self.st.get("return_day") == today:
+            return
+        self.st["return_day"] = today
+        self.save()
+        mode = cctv.get_mode()
+        if mode["armed"] or now < mode["pause_until"]:
+            return  # house marked empty or alerts paused: the family already knows
+        msg, jpg, seen = return_report(who, now)
+        if msg:
+            log(f"[rientro] {who} non vista rientrare (ultima volta {dhm(seen)})")
+            self.send_all(msg, jpeg_bytes=jpg)
+            self.st["return_wait"] = {"t": now, "seen": seen}
+            self.save()
 
     def wellness(self, now):
         hours = cfg("INACTIVITY_HOURS", 10.0)
