@@ -752,7 +752,8 @@ def detect_motion(frame, state, min_area):
 
 class TamperDetector:
     """Camera covered, turned, blurred or dazzled. Every 2 s compares the image EDGES (160x90)
-    with a reference frame that updates slowly (lighting, day/night do not matter).
+    with a reference frame that updates slowly (lighting does not matter); colour and night-vision
+    (black and white) views each have their own reference.
     Measurements (calibrated on real images): normal = similarity 0.9+, turned 10% = ~0, covered = contrast ~0,
     blurred = edges < 30% of normal. Alerts if it lasts CCTV_TAMPER_SECS (60 s) with nobody in front."""
     REF = os.path.join(STATE_DIR, "tamper_ref.npy")
@@ -760,15 +761,34 @@ class TamperDetector:
 
     def __init__(self):
         self.secs = cfg("TAMPER_SECS", 60.0)
-        self.ref = np.load(self.REF) if os.path.exists(self.REF) else None
-        self.good = cv2.imread(self.REF_IMG) if os.path.exists(self.REF_IMG) else None
-        self.good_t = os.path.getmtime(self.REF_IMG) if self.good is not None else 0.0
+        # Two references: colour ("day") and Tapo night vision ("ir", black and white). When the camera
+        # switches, the view is compared with the reference of the same kind (2026-12-06 16:54: the switch
+        # at dusk, compared with the colour reference, gave a false "camera moved" alert).
+        self.mode, self.mode_t = None, 0.0
+        self._load("day")
         self.mask = np.ones((90, 160), np.float32)
         self.mask[:6, :] = 0       # date/time overlaid by the camera
         self.mask[78:, :20] = 0    # logo
         self.last = self.last_save = 0.0
         self.bad_since, self.alerted, self.reason, self.sim = None, False, "", 1.0
         self.change = None  # last measure_change() result, for the alert text
+
+    def _paths(self, mode):
+        if mode == "ir":
+            return self.REF.replace(".npy", "_ir.npy"), self.REF_IMG.replace(".jpg", "_ir.jpg")
+        return self.REF, self.REF_IMG
+
+    def _load(self, mode):
+        self._npy, self._jpg = self._paths(mode)
+        self.ref = np.load(self._npy) if os.path.exists(self._npy) else None
+        self.good = cv2.imread(self._jpg) if os.path.exists(self._jpg) else None
+        self.good_t = os.path.getmtime(self._jpg) if self.good is not None else 0.0
+
+    @staticmethod
+    def is_ir(frame):
+        """Night vision = grey image (colour saturation ~0; normal colour image ~60)."""
+        hsv = cv2.cvtColor(cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV)
+        return float(hsv[..., 1].mean()) < 6.0
 
     def _feat(self, frame):
         g = cv2.cvtColor(cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -778,7 +798,7 @@ class TamperDetector:
     def _keep_good(self, frame, now, save=False):
         self.good, self.good_t = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA), now
         if save:
-            cv2.imwrite(self.REF_IMG, self.good, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            cv2.imwrite(self._jpg, self.good, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
     def measure_change(self, frame):
         """How much the view moved compared to the last good one (ORB features + partial affine).
@@ -840,9 +860,26 @@ class TamperDetector:
         if now - self.last < 2.0:
             return None
         self.last = now
+        mode = "ir" if self.is_ir(frame) else "day"
+        if mode != self.mode:
+            if self.mode is not None:
+                if self.ref is not None:
+                    np.save(self._npy, self.ref)
+                print(f".. camera passata a {'visione notturna' if mode == 'ir' else 'colori'}: "
+                      f"confronto con il riferimento {'notturno' if mode == 'ir' else 'a colori'}", flush=True)
+            if self.mode is not None or mode != "day":  # __init__ loaded "day": reload if we start at night
+                self._load(mode)
+            self.mode, self.mode_t = mode, now
+            if not self.alerted:
+                self.bad_since = None
+        if now - self.mode_t < 20:
+            return None  # exposure settles for a few seconds after a switch
         g, mag = self._feat(frame)
         if self.ref is None:
-            self.ref = mag
+            if float(g[self.mask > 0].std()) >= 12:  # first time in this mode: this view becomes the reference
+                self.ref = mag
+                np.save(self._npy, self.ref)
+                self._keep_good(frame, now, save=True)
             return None
         a, b = mag - mag.mean(), self.ref - self.ref.mean()
         self.sim = float((a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-6))
@@ -859,7 +896,7 @@ class TamperDetector:
                     self._keep_good(frame, now, save)
                 if save:
                     self.last_save = now
-                    np.save(self.REF, self.ref)
+                    np.save(self._npy, self.ref)
             self.bad_since = None
             if self.alerted:
                 self.alerted = False
@@ -876,14 +913,14 @@ class TamperDetector:
                 self.change = ch = self.measure_change(frame)
                 if ch and ch["minor"]:  # small shift/zoom: the door is still in view, accept it silently
                     self.ref, self.bad_since = mag, None
-                    np.save(self.REF, self.ref)
+                    np.save(self._npy, self.ref)
                     self._keep_good(frame, now, save=True)
                     return ("lieve", f"spostamento {ch['shift']}%, ancora visibile {ch['overlap']}%")
             self.alerted = True
             return ("allarme", self.reason)
         if self.alerted and now - self.bad_since >= 900 and reason == "spostata o girata":
             self.ref, self.alerted, self.bad_since = mag, False, None  # new stable framing
-            np.save(self.REF, self.ref)
+            np.save(self._npy, self.ref)
             return ("nuovo", "")  # the caller sends compare_image() and then calls accept_view()
         return None
 
