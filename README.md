@@ -12,7 +12,7 @@ An IP camera (e.g. TP-Link Tapo C210) watches the front door. A Raspberry Pi 4 r
 
 ## Features
 
-- **Face recognition** with OpenCV (YuNet + SFace): green = known, red = unknown. An alert fires only if a face stays unknown for 4 seconds, never on a single frame.
+- **Face recognition** with OpenCV (YuNet + SFace): green = known, red = unknown. An alert fires only if a face stays unknown for 3 seconds, never on a single frame. Someone who walks past quickly (e.g. in profile) also triggers it if their face was unknown at least 3 times and no family member was recognized from 5 seconds before until 5 seconds after.
 - **Safe self-learning**: it adds new samples of an already-known person on its own, but only on very confident matches, so it can never "learn" a stranger.
 - **Person detection** (NanoDet-Plus): it also sees people with their back turned or in the dark.
   - At **night** or in **away** mode this triggers an alert.

@@ -1031,9 +1031,11 @@ def cmd_watch(args):
 
     # Alarm with DEBOUNCE: never on a single frame. Fires only if a face stays
     # SCONOSCIUTO for alert_secs in a row AND no known person appears in the window.
-    alert_secs = getattr(args, "alert_secs", 4.0)
+    alert_secs = getattr(args, "alert_secs", 3.0)
     alert_cooldown = getattr(args, "alert_cooldown", 120.0)
     unknown_since, last_unknown_seen, last_known_seen, last_alert = None, -1e9, -1e9, -1e9
+    unknown_hits = 0
+    QUICK_HITS, QUICK_WAIT = cfg("QUICK_HITS", 3), 5.0  # quick passer-by: see the alarm block below
     alert_frame, alert_score = None, 0.0
     unknown_feats, last_feat_t = [], 0.0
     tg_on = bool(os.environ.get("CCTV_TG_TOKEN") and os.environ.get("CCTV_TG_CHAT"))
@@ -1192,8 +1194,9 @@ def cmd_watch(args):
                     unknown_since, unknown_feats = None, []
                 elif results:
                     if unknown_since is None:
-                        unknown_since, alert_score = now, -1.0
+                        unknown_since, alert_score, unknown_hits = now, -1.0, 0
                     last_unknown_seen = now
+                    unknown_hits += sum(1 for n, _ in results if not n)
                     s_max = max(s for _, s in results)
                     if s_max >= alert_score or alert_frame is None:
                         alert_frame, alert_score = frame.copy(), s_max
@@ -1266,11 +1269,26 @@ def cmd_watch(args):
                 last_presence_log = now
                 diary_log("presenza", who=", ".join(sorted({n for n, _ in results if n})) or "persona")
 
-            if unknown_since is not None and (now - last_unknown_seen) > 2.0:
-                unknown_since, alert_frame, unknown_feats = None, None, []  # the unknown person is gone: reset
-            if (unknown_since is not None and (now - unknown_since) >= alert_secs
-                    and (now - last_known_seen) > alert_secs
-                    and (now - last_alert) >= alert_cooldown and alert_frame is not None):
+            # Two ways to raise the alarm: (1) the face stays SCONOSCIUTO for alert_secs in a row;
+            # (2) someone walks past quickly (2026-12-06: a visitor in profile gave only 3 unknown detections
+            # in 1.1 s and no alert): once the face is gone, wait QUICK_WAIT s and alert if it was unknown at
+            # least QUICK_HITS times and no family member was recognized from 5 s before until now.
+            # (A relative turning towards the camera is often unknown for a moment and then recognized:
+            # the recognition resets unknown_since above, which cancels the alarm.)
+            fire = False
+            if unknown_since is not None:
+                gap = now - last_unknown_seen
+                passed_by = gap > 2.0 and unknown_hits >= QUICK_HITS and last_known_seen < unknown_since - 5.0
+                if gap > 2.0 and not passed_by:
+                    unknown_since, alert_frame, unknown_feats = None, None, []  # the unknown person is gone: reset
+                elif passed_by and gap >= QUICK_WAIT:
+                    fire = (now - last_alert) >= alert_cooldown and alert_frame is not None
+                    if not fire:
+                        unknown_since, alert_frame, unknown_feats = None, None, []
+                elif not passed_by:
+                    fire = ((now - unknown_since) >= alert_secs and (now - last_known_seen) > alert_secs
+                            and (now - last_alert) >= alert_cooldown and alert_frame is not None)
+            if fire:
                 last_alert = now
                 send = not paused
                 diary_log("sconosciuto", score=round(float(alert_score), 2), night=night, alert=send)
@@ -1428,7 +1446,7 @@ def main():
             sp.add_argument("--learn-min", type=float, default=0.50, help="HIGH threshold for self-learning (anti-drift)")
             sp.add_argument("--learn-cap", type=int, default=50, help="maximum number of samples per person")
             sp.add_argument("--learn-interval", type=float, default=15.0, help="minimum seconds between two learning steps")
-            sp.add_argument("--alert-secs", type=float, default=4.0,
+            sp.add_argument("--alert-secs", type=float, default=3.0,
                             help="seconds of continuous SCONOSCIUTO before the alarm (debounce)")
             sp.add_argument("--alert-cooldown", type=float, default=120.0,
                             help="minimum pause between two alarms (s)")
