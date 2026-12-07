@@ -572,6 +572,27 @@ def detect_faces(detector, frame):
     return faces if faces is not None else np.empty((0, 15), dtype=np.float32)
 
 
+def match_track(tracks, x, y, w, h, now, used, max_gap=1.0):
+    """Very small face tracker: link a face to the nearest face seen at almost the same place
+    less than max_gap s ago, so the same person keeps one track id while the head turns.
+    Two faces in the same frame never share a track."""
+    cx, cy = x + w / 2.0, y + h / 2.0
+    best, best_d = None, None
+    for tr in tracks:
+        if tr["id"] in used or now - tr["t"] > max_gap:
+            continue
+        d = ((tr["cx"] - cx) ** 2 + (tr["cy"] - cy) ** 2) ** 0.5
+        if d <= 0.8 * max(w, tr["w"]) and (best_d is None or d < best_d):
+            best, best_d = tr, d
+    if best is None:
+        best = {"id": (max((t["id"] for t in tracks), default=0) + 1), "known_t": -1e9}
+        tracks.append(best)
+    best.update(cx=cx, cy=cy, w=float(w), t=now)
+    used.add(best["id"])
+    tracks[:] = [t for t in tracks if now - t["t"] <= 10.0]
+    return best
+
+
 def embed(recognizer, frame, face_row):
     aligned = recognizer.alignCrop(frame, face_row)
     feat = recognizer.feature(aligned)
@@ -1084,12 +1105,14 @@ def cmd_watch(args):
     stream = is_stream(src)
     cap = open_camera(src)
 
-    # Alarm with DEBOUNCE: never on a single frame. Fires only if a face stays
-    # SCONOSCIUTO for alert_secs in a row AND no known person appears in the window.
+    # Alarm with DEBOUNCE: never on a single frame. Fires if a face stays SCONOSCIUTO for alert_secs,
+    # EVEN IF a family member is there too (2026-12-07: "could be a burglar walking in with them").
+    # Only the SAME face (same track) recognized as family cancels it: that is a relative at a bad angle.
     alert_secs = getattr(args, "alert_secs", 3.0)
     alert_cooldown = getattr(args, "alert_cooldown", 120.0)
     unknown_since, last_unknown_seen, last_known_seen, last_alert = None, -1e9, -1e9, -1e9
     unknown_hits = 0
+    face_tracks, alarm_tracks, with_known = [], set(), set()
     QUICK_HITS, QUICK_WAIT = cfg("QUICK_HITS", 3), 5.0  # quick passer-by: see the alarm block below
     alert_frame, alert_score = None, 0.0
     unknown_feats, last_feat_t = [], 0.0
@@ -1199,6 +1222,7 @@ def cmd_watch(args):
                     last_pdet = now
                     persons = [p for p in pdet.detect(frame) if not motion_on or box_moving(mstate, p)]
                 faces = detect_faces(detector, frame)
+                face_info, used_tracks = [], set()
                 for face in faces:
                     x, y, w, h = face[:4].astype(int)
                     feat = embed(recognizer, frame, face)
@@ -1207,10 +1231,8 @@ def cmd_watch(args):
                         color, label = (0, 200, 0), f"{name} ({score:.2f})"
                     else:
                         color, label = (0, 0, 255), f"SCONOSCIUTO ({score:.2f})"
-                        if len(unknown_feats) < 20 and (now - last_feat_t) >= 0.3:
-                            unknown_feats.append(feat.copy())
-                            last_feat_t = now
                     results.append((name, score))
+                    face_info.append((name, score, match_track(face_tracks, x, y, w, h, now, used_tracks), feat))
                     # safe self-learning: only very confident matches, at intervals, with a cap
                     if (learn_on and name and score >= learn_min
                             and (now - last_learn) >= learn_interval
@@ -1244,16 +1266,30 @@ def cmd_watch(args):
                             events.event("noto", txt, frame.copy(), now, send=True, clip=False)
                     seen_last[n] = now
 
-                # --- unknown-person alarm debounce ---
-                if any(n for n, _ in results):
+                # --- unknown-person alarm debounce (per face track) ---
+                known_now = sorted({n for n, _, _, _ in face_info if n})
+                for n, _, tr, _ in face_info:
+                    if n:
+                        tr["known_t"] = now
+                        if tr["id"] in alarm_tracks:  # that "unknown" face turned and was recognized: cancel
+                            unknown_since, unknown_feats, alarm_tracks = None, [], set()
+                if known_now:
                     last_known_seen = now
-                    unknown_since, unknown_feats = None, []
-                elif results:
+                # an unknown face on a track recognized as family less than alert_secs ago is the same
+                # relative at a bad angle; any other unknown face counts, even next to a family member
+                unk = [(s, tr, f) for n, s, tr, f in face_info if not n and now - tr["known_t"] > alert_secs]
+                if unk:
                     if unknown_since is None:
                         unknown_since, alert_score, unknown_hits = now, -1.0, 0
+                        alarm_tracks, with_known = set(), set()
                     last_unknown_seen = now
-                    unknown_hits += sum(1 for n, _ in results if not n)
-                    s_max = max(s for _, s in results)
+                    unknown_hits += len(unk)
+                    alarm_tracks.update(tr["id"] for _, tr, _ in unk)
+                    with_known.update(known_now)
+                    if len(unknown_feats) < 20 and (now - last_feat_t) >= 0.3:
+                        unknown_feats.append(unk[0][2].copy())
+                        last_feat_t = now
+                    s_max = max(s for s, _, _ in unk)
                     if s_max >= alert_score or alert_frame is None:
                         alert_frame, alert_score = frame.copy(), s_max
 
@@ -1335,13 +1371,16 @@ def cmd_watch(args):
             # Two ways to raise the alarm: (1) the face stays SCONOSCIUTO for alert_secs in a row;
             # (2) someone walks past quickly (2026-12-06: a visitor in profile gave only 3 unknown detections
             # in 1.1 s and no alert): once the face is gone, wait QUICK_WAIT s and alert if it was unknown at
-            # least QUICK_HITS times and no family member was recognized from 5 s before until now.
+            # least QUICK_HITS times and either it was seen in the same frame as a family member (so surely
+            # someone else) or no family member was recognized from 5 s before until now (a relative's
+            # profile while walking out is often briefly unknown on a new track).
             # (A relative turning towards the camera is often unknown for a moment and then recognized:
-            # the recognition resets unknown_since above, which cancels the alarm.)
+            # the recognition of that same face track resets unknown_since above, which cancels the alarm.)
             fire = False
             if unknown_since is not None:
                 gap = now - last_unknown_seen
-                passed_by = gap > 2.0 and unknown_hits >= QUICK_HITS and last_known_seen < unknown_since - 5.0
+                passed_by = (gap > 2.0 and unknown_hits >= QUICK_HITS
+                             and (with_known or last_known_seen < unknown_since - 5.0))
                 if gap > 2.0 and not passed_by:
                     unknown_since, alert_frame, unknown_feats = None, None, []  # the unknown person is gone: reset
                 elif passed_by and gap >= QUICK_WAIT:
@@ -1349,13 +1388,15 @@ def cmd_watch(args):
                     if not fire:
                         unknown_since, alert_frame, unknown_feats = None, None, []
                 elif not passed_by:
-                    fire = ((now - unknown_since) >= alert_secs and (now - last_known_seen) > alert_secs
+                    fire = ((now - unknown_since) >= alert_secs
                             and (now - last_alert) >= alert_cooldown and alert_frame is not None)
             if fire:
                 last_alert = now
                 send = not paused
-                diary_log("sconosciuto", score=round(float(alert_score), 2), night=night, alert=send)
-                msg = (f"⚠️ Persona NON riconosciuta alla porta ({time.strftime('%d/%m %H:%M:%S')}). "
+                diary_log("sconosciuto", score=round(float(alert_score), 2), night=night, alert=send,
+                          insieme=", ".join(sorted(with_known)) or None)
+                insieme = f", insieme a {' e '.join(sorted(with_known))}" if with_known else ""
+                msg = (f"⚠️ Persona NON riconosciuta alla porta{insieme} ({time.strftime('%d/%m %H:%M:%S')}). "
                        f"Se la conoscete scrivete /nome e il suo nome (es. /nome Mario)")
                 print(f"!! ALLARME: sconosciuto (score {alert_score:.2f}){'' if send else ' [in pausa]'}", flush=True)
                 poll = None  # ("Chi e'?" poll disabled: the user prefers / commands)
