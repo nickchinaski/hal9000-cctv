@@ -3,11 +3,11 @@
 
   - reads the WhatsApp group's messages (OpenWA, on the Pi) and answers commands
     (foto, video, stato, pausa, fuori casa, oggi, "è Mario", ...: write 'aiuto')
-  - evening check (CCTV_RETURN_HOUR, default 21): warns if CCTV_WATCH_PERSON (default Nonna) went out
+  - optional evening check (CCTV_RETURN_HOUR, off by default): warns if CCTV_WATCH_PERSON (default Nonna) went out
     and has not been seen coming back, with the photos of who went out
   - optional end-of-day summary (CCTV_SUMMARY_HOUR, off by default; 'oggi' shows it on request)
-  - wellbeing: warns if nobody walks in front of the camera for many hours during the day
-    (CCTV_INACTIVITY_HOURS, default 10; window CCTV_DAY, default 8-22)
+  - optional wellbeing check: warns if nobody walks in front of the camera for many hours during the day
+    (CCTV_INACTIVITY_HOURS, off by default; window CCTV_DAY, default 8-22)
   - cleanup: continuous recordings kept CCTV_REC_DAYS (30) days, events CCTV_EVENT_DAYS (60),
     minimum free space CCTV_MIN_FREE_GB (100)
 
@@ -336,7 +336,7 @@ class Hal:
         free = shutil.disk_usage(cctv.BASE).free / 1e9
         mode = cctv.get_mode()
         avvisi = f"⏸️ in pausa fino al {dhm(mode['pause_until'])}" if now < mode["pause_until"] else "🔔 attivi"
-        modo = "🚪 fuori casa (avviso per chiunque)" if mode["armed"] else "🏠 normale"
+        modo = ("🚪 fuori casa" + (" (avviso per chiunque)" if cfg("ALERT_NOFACE", 0) else "")) if mode["armed"] else "🏠 normale"
         seen = s.get("last_seen") or {}
         last = "nessuno ancora"
         if seen:
@@ -389,12 +389,16 @@ class Hal:
 
     def c_fuori(self, chat, *_):
         self._set_mode(armed=True)
-        self.reply(chat, "🚪 Modalità *FUORI CASA*: avviso per chiunque passi davanti alla porta, anche di spalle "
-                         "o al buio (i familiari riconosciuti mandano solo un messaggio). Quando rientrate scrivete /casa")
+        if cfg("ALERT_NOFACE", 0):
+            self.reply(chat, "🚪 Modalità *FUORI CASA*: avviso per chiunque passi davanti alla porta, anche di spalle "
+                             "o al buio. Quando rientrate scrivete /casa")
+        else:
+            self.reply(chat, "🚪 Modalità *FUORI CASA* segnata. Gli avvisi restano solo per i volti *sconosciuti*, "
+                             "come sempre. Quando rientrate scrivete /casa")
 
     def c_casa(self, chat, *_):
         self._set_mode(armed=False)
-        self.reply(chat, "🏠 Modalità normale: avviso per gli sconosciuti (e di notte per chiunque).")
+        self.reply(chat, "🏠 Modalità normale: avviso solo per i volti sconosciuti.")
 
     def c_oggi(self, chat, *_):
         self.reply(chat, summary(time.strftime("%Y-%m-%d"), "di oggi"))
@@ -634,7 +638,7 @@ class Hal:
         someone went out and she has not been seen since, the group gets the photos of who went out.
         Silent otherwise. When she is seen again, a short 'she is back' message follows."""
         who = cfg("WATCH_PERSON", "Nonna")
-        h = cfg("RETURN_HOUR", 21)
+        h = cfg("RETURN_HOUR", -1)  # off by default: 2026-12-06 it said Nonna was out while she was home
         if not who or h < 0:
             return
         w = self.st.get("return_wait")
@@ -664,7 +668,7 @@ class Hal:
             self.save()
 
     def wellness(self, now):
-        hours = cfg("INACTIVITY_HOURS", 10.0)
+        hours = cfg("INACTIVITY_HOURS", 0.0)  # off by default: the group gets only unknown faces
         if hours <= 0:
             return
         s = read_json(cctv.STATUS_FILE)

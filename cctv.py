@@ -204,7 +204,7 @@ class StreamReader:
                    f"({time.strftime('%d/%m %H:%M')}). Staccata, senza corrente o senza Wi-Fi?")
             print("!! " + msg, flush=True)
             try:
-                notify(msg)
+                tech_notify(msg)
             except Exception:
                 pass
             return True
@@ -227,7 +227,7 @@ class StreamReader:
                 print("[stream] connesso alla camera", flush=True)
             if warned:
                 try:
-                    notify(f"📷✅ CCTV: la camera è di nuovo online ({time.strftime('%d/%m %H:%M')}).")
+                    tech_notify(f"📷✅ CCTV: la camera è di nuovo online ({time.strftime('%d/%m %H:%M')}).")
                 except Exception:
                     pass
             self.connected, delay, lost_since, warned = True, 2, None, False
@@ -430,6 +430,24 @@ def whatsapp_poll(question, options, chats=None):
         except Exception as ex:
             print(f"[whatsapp] sondaggio a {chat} fallito: {ex}", flush=True)
     return ids
+
+
+def tech_notify(text, jpeg_bytes=None):
+    """Technical alert (camera covered/moved/offline...). By default it does NOT go to the family group
+    (2026-12-07: the family wants only unknown faces there) but by email to the administrator,
+    via watchdog.py's mail settings. CCTV_ALERT_TECH=1 sends it to the group as before."""
+    print("[tecnico] " + text.replace(chr(10), " "), flush=True)
+    if cfg("ALERT_TECH", 0):
+        notify(text, jpeg_bytes)
+        return
+
+    def mail():
+        try:
+            import watchdog as wd  # local watchdog.py (same folder), not the PyPI package
+            wd.send_mail("HAL 9000: " + text.split(chr(10))[0][:90], text)
+        except Exception as ex:
+            print(f"[tecnico] email non inviata: {ex}", flush=True)
+    threading.Thread(target=mail, daemon=True).start()
 
 
 def notify(text, jpeg_bytes=None):
@@ -1084,7 +1102,7 @@ def cmd_watch(args):
           f"{'SI' if pdet else 'no'} | notte {cfg('NIGHT', '23-6')}", flush=True)
     # Startup message only after a real outage (Pi reboot/power loss), not on every update
     if (tg_on or wa_on) and time.time() - float(prev_status.get("t", 0) or 0) > 600:
-        notify("✅ HAL 9000: sorveglianza attiva. Scrivete /aiuto per i comandi.")
+        tech_notify("✅ HAL 9000: sorveglianza attiva (riavvio dopo un'interruzione).")
 
     # GUI window if available; otherwise TEXT mode (OpenCV headless, as on the Pi).
     use_window = not getattr(args, "no_window", False)
@@ -1217,7 +1235,8 @@ def cmd_watch(args):
                         continue
                     if now - seen_last.get(n, -1e9) > 120:
                         diary_log("visto", who=n, score=round(float(s), 2), night=night)
-                        if (night or mode["armed"]) and not paused and now - info_last.get(n, -1e9) > 600:
+                        if (cfg("ALERT_KNOWN", 0) and (night or mode["armed"]) and not paused
+                                and now - info_last.get(n, -1e9) > 600):  # off by default: no messages for family
                             info_last[n] = now
                             hhmm = time.strftime("%H:%M", time.localtime(now))
                             txt = (f"🌙 {n} alla porta alle {hhmm}." if night else
@@ -1252,7 +1271,10 @@ def cmd_watch(args):
                     and now - last_known_seen > 60 and unknown_since is None):
                 nf_logged = True
                 armed = mode["armed"]
-                send = (armed or night) and not paused and (now - last_alert) >= alert_cooldown
+                # Off by default: 2026-12-07 at 04:08 a light switching on made the person detector see the
+                # dark edge of the hall mirror as a "person" (conf 0.46) -> false alerts at night.
+                send = (cfg("ALERT_NOFACE", 0) and (armed or night) and not paused
+                        and (now - last_alert) >= alert_cooldown)
                 diary_log("persona", note="senza volto", night=night, armed=armed, alert=send)
                 if send:
                     last_alert = now
@@ -1288,17 +1310,21 @@ def cmd_watch(args):
                         txt = (f"📷⚠️ La camera sembra *{why}* da più di {tamper.secs:.0f} secondi "
                                f"({time.strftime('%d/%m %H:%M')}). A sinistra com'era prima, a destra come vede ora. "
                                f"Controllate! Tra poco il video del momento in cui è successo.")
+                    group = bool(cfg("ALERT_TECH", 0))
                     events.event("manomissione", txt, tamper.compare_image(frame, now), tamper.bad_since - 20,
-                                 send=not paused, clip=True,
+                                 send=group and not paused, clip=True,
                                  video_caption="🎥 Video di quando la camera è cambiata")
+                    if not group and not paused:
+                        tech_notify(txt.replace("A sinistra com'era prima, a destra come vede ora", "Foto e video "
+                                                "nella cartella events/ del Raspberry"))
                 elif kind == "ok" and not paused:
-                    notify("📷✅ L'inquadratura della camera è tornata normale.")
+                    tech_notify("📷✅ L'inquadratura della camera è tornata normale.")
                 elif kind == "nuovo":
                     if not paused:
                         ok_jpg, buf = cv2.imencode(".jpg", tamper.compare_image(frame, now))
-                        notify("ℹ️ L'inquadratura della camera è diversa da 15 minuti: la prendo come nuova normalità "
-                               "(a sinistra com'era, a destra com'è ora). Se qualcuno l'ha spostata per sbaglio, "
-                               "rimettetela com'era.", buf.tobytes() if ok_jpg else None)
+                        tech_notify("ℹ️ L'inquadratura della camera è diversa da 15 minuti: la prendo come nuova "
+                                    "normalità. Se qualcuno l'ha spostata per sbaglio, rimettetela com'era.",
+                                    buf.tobytes() if ok_jpg else None)
                     tamper.accept_view(frame, now)
 
             # "presenza" every 10 min (needed for the "no motion for many hours" check)

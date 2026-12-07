@@ -67,7 +67,10 @@ def send_mail(subject, body):
 
 
 def wa_notify(text):
+    """WhatsApp copy of a technical alert: only if CCTV_ALERT_TECH=1 (the family group gets only unknown faces)."""
     env = read_kv(ENV)
+    if env.get("CCTV_ALERT_TECH", "0").strip() not in ("1", "true", "yes"):
+        return
     url, key, sess, chats = (env.get("CCTV_WA_URL", "http://127.0.0.1:2785/api").rstrip("/"),
                              env.get("CCTV_WA_KEY"), env.get("CCTV_WA_SESSION"),
                              [c for c in env.get("CCTV_WA_CHAT", "").split(",") if c.strip()])

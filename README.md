@@ -14,9 +14,8 @@ An IP camera (e.g. TP-Link Tapo C210) watches the front door. A Raspberry Pi 4 r
 
 - **Face recognition** with OpenCV (YuNet + SFace): green = known, red = unknown. An alert fires only if a face stays unknown for 3 seconds, never on a single frame. Someone who walks past quickly (e.g. in profile) also triggers it if their face was unknown at least 3 times and no family member was recognized from 5 seconds before until 5 seconds after.
 - **Safe self-learning**: it adds new samples of an already-known person on its own, but only on very confident matches, so it can never "learn" a stranger.
-- **Person detection** (NanoDet-Plus): it also sees people with their back turned or in the dark.
-  - At **night** or in **away** mode this triggers an alert.
-  - During the day it only goes to the diary (people leaving the house always have their back to the camera).
+- **Only unknown faces reach the WhatsApp group.** Everything else goes to the diary, and technical problems go to the administrator by email. This is the default because guesses created false alarms in real use: a light switching on at night made the person detector see a mirror as a "person", and a "grandma did not come back" check was wrong because people leaving show their back. Each extra alert can be turned back on in `cctv.env` (`CCTV_ALERT_NOFACE`, `CCTV_ALERT_KNOWN`, `CCTV_ALERT_TECH`, `CCTV_RETURN_HOUR`, `CCTV_INACTIVITY_HOURS`).
+- **Person detection** (NanoDet-Plus): it also sees people with their back turned or in the dark. It is logged in the diary (optional alert at night or in away mode with `CCTV_ALERT_NOFACE=1`).
 - **Continuous recording** to the SSD in 10-second segments, kept for 30 days. **Events** (photos and videos) are kept for 60 days. When free space drops below a threshold, the oldest recordings are deleted first.
 - **WhatsApp alerts**: a photo immediately and a ~25-second video shortly after, through [OpenWA](https://github.com/rmyndharis/OpenWA) running on the Pi. Telegram is an optional alternative.
 - **Group bot**: it only answers messages that start with `/`, so normal chat between family members is ignored. Commands are in Italian:
@@ -33,12 +32,12 @@ An IP camera (e.g. TP-Link Tapo C210) watches the front door. A Raspberry Pi 4 r
   | `/annulla` | undo the last face enrollment |
   | `/persone` · `/aiuto` | who it knows · list of commands |
 
-- **Diary and wellness**: at 21:00, if the watched person (e.g. grandma) went out and was not seen coming back, the group gets a message with the photos of who went out; otherwise nothing is sent. The day's diary is available on request (`oggi`). A gentle alert is sent if nobody passes in front of the camera for many daytime hours (designed for an elderly parent living alone). At night, an informational message is sent when a family member is at the door.
-- **Camera tampering**: if the view stays covered, glared, blurred or turned for more than a minute (with nobody in front of it), an alert is sent with a "before | now" photo. Small shifts or zooms (the view moved by up to 25% of the frame, e.g. after the camera reboots) are measured with ORB feature matching and accepted silently. If the camera was moved on purpose, it accepts the new view after 15 minutes.
+- **Diary**: available on request (`oggi`, `ieri`). Optional checks, off by default: a 21:00 "the watched person went out and was not seen coming back" message (`CCTV_RETURN_HOUR`), a gentle alert if nobody passes in front of the camera for many daytime hours (`CCTV_INACTIVITY_HOURS`), a night message when a family member is at the door (`CCTV_ALERT_KNOWN`).
+- **Camera tampering**: if the view stays covered, glared, blurred or turned for more than a minute (with nobody in front of it), an alert is sent (by email by default; with a "before | now" photo in the group if `CCTV_ALERT_TECH=1`). Colour and night-vision views each have their own reference, so the camera switching to night vision is not an alert. Small shifts or zooms (the view moved by up to 25% of the frame, e.g. after the camera reboots) are measured with ORB feature matching and accepted silently. If the camera was moved on purpose, it accepts the new view after 15 minutes.
 - **No lost alerts**: if the internet or WhatsApp is down, alerts are queued and sent as soon as possible, with the original time (dropped after 24 hours).
 - **Watchdog** every 5 minutes: checks the program, camera, WhatsApp, recording and bot, and sends an email (Gmail) if something stops.
   - If the router changes the camera's IP address, it finds the camera again by its MAC address and updates the configuration on its own.
-  - It also checks the **Raspberry Pi's health**: temperature, power-supply undervoltage, SSD (SMART and wear) and free space. These problems are also posted to the WhatsApp group.
+  - It also checks the **Raspberry Pi's health**: temperature, power-supply undervoltage, SSD (SMART and wear) and free space. With `CCTV_ALERT_TECH=1` these problems are also posted to the WhatsApp group.
 - **Daily backup** of faces and diary to a Windows PC (`backup-cctv.ps1`).
 
 ## Hardware
