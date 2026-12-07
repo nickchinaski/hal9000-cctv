@@ -19,6 +19,8 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
   python3-opencv python3-numpy ffmpeg docker.io curl ca-certificates smartmontools unattended-upgrades
 printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\nAPT::Periodic::AutocleanInterval "7";\n' \
   | sudo tee /etc/apt/apt.conf.d/20auto-upgrades >/dev/null
+# the smartd daemon fails on USB-SATA bridges without extra config; watchdog.py runs smartctl itself
+sudo systemctl disable --now smartmontools 2>/dev/null || true
 # on Debian Trixie the 'docker' command is in a separate package
 command -v docker >/dev/null || sudo apt-get install -y docker-cli
 python3 -c "import cv2; cv2.FaceDetectorYN; cv2.FaceRecognizerSF; print('OpenCV', cv2.__version__)"

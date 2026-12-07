@@ -92,6 +92,24 @@ def check_service(unit="cctv"):
     return st == "active", f"servizio {unit}: {st}"
 
 
+def check_recognition():
+    """Service active AND cctv.py really alive: it rewrites state/status.json every 10 s. A frozen process
+    would stay 'active' for systemd while no unknown-face alert could ever be sent."""
+    ok, detail = check_service("cctv")
+    if not ok:
+        return ok, detail
+    try:
+        s = json.load(open(os.path.join(BASE, "state", "status.json")))
+        age = time.time() - float(s.get("t", 0) or 0)
+    except (OSError, ValueError):
+        return False, "riconoscimento: stato non leggibile"
+    if age > 180:
+        r = subprocess.run(["sudo", "-n", "systemctl", "restart", "cctv"], capture_output=True, text=True)
+        return False, (f"riconoscimento bloccato: nessun aggiornamento da {age / 60:.0f} minuti"
+                       + ("; riavviato automaticamente" if r.returncode == 0 else ""))
+    return True, "riconoscimento attivo"
+
+
 def check_recording():
     """Service active AND new files in the last 2 minutes."""
     ok, detail = check_service("cctv-rec")
@@ -238,7 +256,7 @@ def check_health():
 
 HELP = {
     "salute": "Il Raspberry Pi segnala un problema hardware. Sottotensione = l'alimentatore non basta o il cavo e' scadente: usa l'alimentatore ufficiale da 5,1 V 3 A. Temperatura alta = controlla che il case sia ventilato e la ventola giri. SSD guasto o consumato = va sostituito presto (i backup dei volti sono sul PC).",
-    "cctv": "La CCTV (programma di riconoscimento) non e' attiva. Prova a riavviare il Raspberry Pi staccando e riattaccando la corrente.",
+    "cctv": "La CCTV (programma di riconoscimento) non e' attiva o e' bloccata. Prova a riavviare il Raspberry Pi staccando e riattaccando la corrente.",
     "camera": "Controlla che la camera Tapo sia accesa e collegata al Wi-Fi (luce fissa). Se l'hai spostata o il router e' stato riavviato potrebbe aver cambiato IP: io la cerco da solo, ma se e' spenta non posso trovarla.",
     "whatsapp": "Il bot HAL 9000 non e' collegato a WhatsApp, quindi gli allarmi NON arrivano nel gruppo. Controlla che il telefono del bot sia acceso e online. Se non si ricollega da solo va rifatto il collegamento (codice di 8 caratteri).",
     "registrazione": "La registrazione video sull'SSD e' ferma: gli allarmi arrivano lo stesso ma senza video. Di solito si risolve da sola quando la camera torna raggiungibile; altrimenti riavvia il Raspberry Pi.",
@@ -253,7 +271,7 @@ def main():
 
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
     actions = []
-    results = {"cctv": check_service(), "camera": check_camera(actions), "whatsapp": check_whatsapp(),
+    results = {"cctv": check_recognition(), "camera": check_camera(actions), "whatsapp": check_whatsapp(),
                "registrazione": check_recording(), "bot": check_service("hal"), "salute": check_health()}
     if not results["camera"][0]:  # camera off: the stopped recording is a consequence, a single alert
         results["registrazione"] = (True, "registrazione in attesa della camera")
